@@ -219,6 +219,7 @@ export default function App() {
               setSelection(s);
               if (s.table !== null) openTable(s);
             }}
+            onNotice={(text) => setNotice(text)}
           />
         </div>
 

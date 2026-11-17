@@ -9,6 +9,8 @@ use crate::db::{self, ConnectionConfig, QueryResult};
 use crate::ssh;
 use crate::state::AppState;
 use crate::storage;
+use crate::transfer::{self, TransferResult};
+use std::path::PathBuf;
 
 fn not_connected(id: &str) -> String {
     format!("接続 {id} は開かれていません")
@@ -178,6 +180,56 @@ pub async fn delete_row(
         return Err("対象の行が見つかりませんでした（既に削除された可能性があります）".to_string());
     }
     Ok(n)
+}
+
+/// テーブルの全件を NDJSON ファイルへ書き出す（件数の上限なし）
+#[tauri::command]
+pub async fn export_table(
+    state: State<'_, AppState>,
+    connection_id: String,
+    database: String,
+    table: String,
+    path: String,
+) -> Result<TransferResult, String> {
+    let pool = get_pool(&state, &connection_id).await?;
+    transfer::export_table(&pool, &database, &table, &PathBuf::from(path)).await
+}
+
+/// NDJSON ファイルの全行を、既存のテーブルへ挿入する
+#[tauri::command]
+pub async fn import_table(
+    state: State<'_, AppState>,
+    connection_id: String,
+    database: String,
+    table: String,
+    path: String,
+) -> Result<TransferResult, String> {
+    let pool = get_pool(&state, &connection_id).await?;
+    transfer::import_table(&pool, &database, &table, &PathBuf::from(path)).await
+}
+
+/// DB の全テーブルを ZIP（定義とデータ）へ書き出す
+#[tauri::command]
+pub async fn dump_database(
+    state: State<'_, AppState>,
+    connection_id: String,
+    database: String,
+    path: String,
+) -> Result<TransferResult, String> {
+    let pool = get_pool(&state, &connection_id).await?;
+    transfer::dump_database(&pool, &database, &PathBuf::from(path)).await
+}
+
+/// ダンプ（ZIP）から DB を戻す
+#[tauri::command]
+pub async fn restore_database(
+    state: State<'_, AppState>,
+    connection_id: String,
+    database: String,
+    path: String,
+) -> Result<TransferResult, String> {
+    let pool = get_pool(&state, &connection_id).await?;
+    transfer::restore_database(&pool, &database, &PathBuf::from(path)).await
 }
 
 /// SQL を実行する。database を指定すると、その DB を選択してから実行する

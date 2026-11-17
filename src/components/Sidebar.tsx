@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
+import { open, save } from "@tauri-apps/plugin-dialog";
 import { api, errorText } from "../api";
-import { ENV_COLOR, ENV_LABEL } from "../policy";
+import { ENV_COLOR, ENV_LABEL, policyLevel } from "../policy";
 import type { ConnectionConfig, Selection } from "../types";
 import ConfirmDialog from "./ConfirmDialog";
 import ContextMenu from "./ContextMenu";
@@ -15,6 +16,8 @@ type Props = {
   onConnected: (id: string) => void;
   onDisconnected: (id: string) => void;
   onSelect: (s: Selection) => void;
+  /** 結果を下の帯に出す（ダンプ・リストアの進み具合） */
+  onNotice: (text: string, ok: boolean) => void;
 };
 
 // 接続 ID と DB 名をつなぐキー。接続 ID は UUID なので "/" を含まない
@@ -34,6 +37,7 @@ export default function Sidebar({
   onConnected,
   onDisconnected,
   onSelect,
+  onNotice,
 }: Props) {
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [dbs, setDbs] = useState<Record<string, string[]>>({});
@@ -43,6 +47,7 @@ export default function Sidebar({
   const [connecting, setConnecting] = useState<string | null>(null);
   const [connMenu, setConnMenu] = useState<{ id: string; x: number; y: number } | null>(null);
   const [confirmRemove, setConfirmRemove] = useState<ConnectionConfig | null>(null);
+  const [pendingRestore, setPendingRestore] = useState<{ conn: ConnectionConfig; db: string } | null>(null);
 
   // 切断・保存（プールを閉じる）されたら、その接続の一覧キャッシュを捨てる
   useEffect(() => {
@@ -99,6 +104,51 @@ export default function Sidebar({
       setTables((t) => ({ ...t, [key]: list }));
     } catch (e) {
       setError(connId, errorText(e));
+    }
+  }
+
+  // DB をダンプ（ZIP）に書き出す。読み取りなのでポリシーの対象外
+  async function dumpDatabase(c: ConnectionConfig, db: string) {
+    const path = await save({ defaultPath: `${db}.zip`, filters: [{ name: "ZIP", extensions: ["zip"] }] });
+    if (!path) return;
+    onNotice(`${db} をダンプ中…`, true);
+    try {
+      const r = await api.dumpDatabase(c.id, db, path);
+      onNotice(`ダンプ完了: ${r.tables} テーブル / ${r.rows} 行`, true);
+    } catch (e) {
+      onNotice(`ダンプに失敗: ${errorText(e)}`, false);
+    }
+  }
+
+  // リストアはポリシーの「DB リストア」で判定する。禁止なら実行しない、警告なら確認を出す
+  function startRestore(c: ConnectionConfig, db: string) {
+    const level = policyLevel(c.environment, "restoreDatabase");
+    if (level === "block") {
+      onNotice(`${ENV_LABEL[c.environment]}環境では「DB リストア」は禁止されています`, false);
+      return;
+    }
+    if (level === "warn") {
+      setPendingRestore({ conn: c, db });
+      return;
+    }
+    void runRestore(c, db);
+  }
+
+  async function runRestore(c: ConnectionConfig, db: string) {
+    const picked = await open({ multiple: false, filters: [{ name: "ZIP", extensions: ["zip"] }] });
+    if (typeof picked !== "string") return;
+    onNotice(`${db} をリストア中…`, true);
+    try {
+      const r = await api.restoreDatabase(c.id, db, picked);
+      onNotice(`リストア完了: ${r.tables} テーブル作成 / ${r.rows} 行`, true);
+      // テーブル一覧を読み直せるように、この DB のキャッシュを捨てる
+      setTables((t) => {
+        const next = { ...t };
+        delete next[dbKey(c.id, db)];
+        return next;
+      });
+    } catch (e) {
+      onNotice(`リストアに失敗: ${errorText(e)}`, false);
     }
   }
 
@@ -264,6 +314,26 @@ export default function Sidebar({
                       >
                         <span style={{ fontSize: 12, color: "var(--text-muted)", width: 12 }}>{open ? "▾" : "▸"}</span>
                         <span style={{ color: "var(--yellow)", fontSize: 13, flex: 1 }}>{db}</span>
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void dumpDatabase(c, db);
+                          }}
+                          style={{ ...iconBtn, opacity: 0.6 }}
+                          title="データベースをダンプ（ZIP）"
+                        >
+                          ⬇
+                        </button>
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            startRestore(c, db);
+                          }}
+                          style={{ ...iconBtn, opacity: 0.6 }}
+                          title="ダンプ（ZIP）から復元"
+                        >
+                          ⬆
+                        </button>
                       </div>
 
                       {open && (
@@ -300,6 +370,21 @@ export default function Sidebar({
           );
         })}
       </div>
+
+      {pendingRestore && (
+        <ConfirmDialog
+          title="DB リストア"
+          message={`${pendingRestore.db} に ZIP の内容を戻します。足りないテーブルは作成し、既存のテーブルには行を追加します。主キーが重なると失敗します。`}
+          environment={pendingRestore.conn.environment}
+          danger
+          onCancel={() => setPendingRestore(null)}
+          onConfirm={() => {
+            const p = pendingRestore;
+            setPendingRestore(null);
+            void runRestore(p.conn, p.db);
+          }}
+        />
+      )}
 
       {confirmRemove && (
         <ConfirmDialog

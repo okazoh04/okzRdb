@@ -136,3 +136,8 @@ export function savePolicy(policy: PolicyMatrix): void {
     // 保存できなくても、この回のポリシーは有効
   }
 }
+
+/** 現在の設定での権限（設定画面で変えた値を反映する） */
+export function policyLevel(env: EnvironmentTier, op: OperationKey): PermissionLevel {
+  return permissionFor(loadPolicy(), env, op);
+}

@@ -1,7 +1,7 @@
 // Rust 側コマンドの薄いラッパー。エラーは Rust の Err(String) がそのまま文字列で届く
 
 import { invoke } from "@tauri-apps/api/core";
-import type { ConnectionConfig, QueryResult, TablePage } from "./types";
+import type { ConnectionConfig, QueryResult, TablePage, TransferResult } from "./types";
 
 export const api = {
   listConnections: () => invoke<ConnectionConfig[]>("list_connections"),
@@ -27,6 +27,14 @@ export const api = {
   ) => invoke<number>("update_row", { connectionId, database, table, key, values }),
   deleteRow: (connectionId: string, database: string, table: string, key: Record<string, string | null>) =>
     invoke<number>("delete_row", { connectionId, database, table, key }),
+  exportTable: (connectionId: string, database: string, table: string, path: string) =>
+    invoke<TransferResult>("export_table", { connectionId, database, table, path }),
+  importTable: (connectionId: string, database: string, table: string, path: string) =>
+    invoke<TransferResult>("import_table", { connectionId, database, table, path }),
+  dumpDatabase: (connectionId: string, database: string, path: string) =>
+    invoke<TransferResult>("dump_database", { connectionId, database, path }),
+  restoreDatabase: (connectionId: string, database: string, path: string) =>
+    invoke<TransferResult>("restore_database", { connectionId, database, path }),
   executeQuery: (connectionId: string, database: string | null, sql: string) =>
     invoke<QueryResult>("execute_query", { connectionId, database, sql }),
 };

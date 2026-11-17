@@ -1,6 +1,6 @@
 [package]
 name = "okzrdb"
-version = "0.7.0"
+version = "0.8.0"
 description = "MariaDB GUI Client"
 authors = ["Trievo"]
 license = "MIT"
@@ -26,6 +26,8 @@ russh-keys = "0.46"
 russh = "0.46"
 uuid = { version = "1", features = ["v4"] }
 async-trait = "0.1"
+zip = "2"
+tauri-plugin-dialog = "2"
 
 [profile.dev]
 debug = "line-tables-only"

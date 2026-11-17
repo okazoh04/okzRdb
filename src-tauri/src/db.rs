@@ -173,7 +173,7 @@ async fn run_on(conn: &mut MySqlConnection, sql: &str) -> Result<QueryResult, St
 }
 
 /// 1 セルを JSON 値に写す。型名で振り分け、読めない型は文字列 → base64 の順に退避する
-fn decode_cell(row: &sqlx::mysql::MySqlRow, idx: usize) -> serde_json::Value {
+pub(crate) fn decode_cell(row: &sqlx::mysql::MySqlRow, idx: usize) -> serde_json::Value {
     use serde_json::Value;
 
     let Ok(raw) = row.try_get_raw(idx) else {

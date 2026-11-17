@@ -4,6 +4,7 @@ mod db;
 mod ssh;
 mod state;
 mod storage;
+mod transfer;
 
 use commands::*;
 use state::AppState;
@@ -12,6 +13,7 @@ use tauri::Manager;
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
@@ -31,6 +33,10 @@ pub fn run() {
             list_tables,
             execute_query,
             fetch_table_page,
+            export_table,
+            import_table,
+            dump_database,
+            restore_database,
             insert_row,
             update_row,
             delete_row,

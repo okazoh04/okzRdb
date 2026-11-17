@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
+import { open, save } from "@tauri-apps/plugin-dialog";
 import { api, errorText } from "../api";
-import { ENV_LABEL, OP_LABEL, loadPolicy, permissionFor } from "../policy";
+import { ENV_LABEL, OP_LABEL, policyLevel } from "../policy";
 import type { OperationKey } from "../policy";
 import type { EnvironmentTier, TablePage } from "../types";
 import ConfirmDialog from "./ConfirmDialog";
@@ -38,6 +39,7 @@ export default function TableView({ connectionId, environment, database, table }
   const [editor, setEditor] = useState<Editor>(null);
   const [pending, setPending] = useState<Pending>(null);
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const [busyText, setBusyText] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -66,7 +68,7 @@ export default function TableView({ connectionId, environment, database, table }
 
   // ポリシーを確認する。禁止なら理由を出して false を返す
   function allowed(op: OperationKey): boolean {
-    const level = permissionFor(loadPolicy(), environment, op);
+    const level = policyLevel(environment, op);
     if (level === "block") {
       setNotice({ ok: false, text: `${ENV_LABEL[environment]}環境では「${OP_LABEL[op]}」は禁止されています` });
       return false;
@@ -77,7 +79,7 @@ export default function TableView({ connectionId, environment, database, table }
   // 書き込みを実行する。警告なら確認を挟む
   function guarded(op: OperationKey, message: string, run: () => Promise<void>, danger = false) {
     if (!allowed(op)) return;
-    const level = permissionFor(loadPolicy(), environment, op);
+    const level = policyLevel(environment, op);
     if (level === "warn") {
       setPending({ op, message, danger, run });
     } else {
@@ -105,6 +107,51 @@ export default function TableView({ connectionId, environment, database, table }
       key[col] = v === null ? null : String(v);
     }
     return key;
+  }
+
+  // 全件エクスポート（件数の上限なし）。読み取りなのでポリシーの対象外
+  async function exportTable() {
+    const path = await save({
+      defaultPath: `${table}.ndjson`,
+      filters: [{ name: "NDJSON", extensions: ["ndjson"] }],
+    });
+    if (!path) return;
+    setBusyText("エクスポート中…");
+    setNotice(null);
+    try {
+      const r = await api.exportTable(connectionId, database, table, path);
+      setNotice({ ok: true, text: `エクスポート完了: ${r.rows} 行` });
+    } catch (e) {
+      setNotice({ ok: false, text: errorText(e) });
+    } finally {
+      setBusyText(null);
+    }
+  }
+
+  // 全件インポート（既存の行は残し、NDJSON の行を追加する）。ポリシーの「インポート」で判定する
+  function importTable() {
+    guarded(
+      "importTable",
+      `${database}.${table} に NDJSON の行を追加します。既存の行は残ります。`,
+      async () => {
+        const picked = await open({
+          multiple: false,
+          filters: [{ name: "NDJSON", extensions: ["ndjson", "jsonl"] }],
+        });
+        if (typeof picked !== "string") return;
+        setBusyText("インポート中…");
+        setNotice(null);
+        try {
+          const r = await api.importTable(connectionId, database, table, picked);
+          setNotice({ ok: true, text: `インポート完了: ${r.rows} 行` });
+          setReloadKey((k) => k + 1);
+        } catch (e) {
+          setNotice({ ok: false, text: errorText(e) });
+        } finally {
+          setBusyText(null);
+        }
+      },
+    );
   }
 
   function openInsert() {
@@ -142,10 +189,17 @@ export default function TableView({ connectionId, environment, database, table }
         <span className="tv-count">
           {page ? `全 ${total} 件（${shownFrom}〜${shownTo} 件目）` : ""}
           {loading && <span className="tv-loading"> 読み込み中…</span>}
+          {busyText && <span className="tv-loading"> {busyText}</span>}
         </span>
         <span className="spacer" />
         <button className="primary" onClick={openInsert} disabled={!page}>
           ＋ 行を追加
+        </button>
+        <button onClick={() => void exportTable()} disabled={!page || busyText !== null}>
+          ⬇ エクスポート
+        </button>
+        <button onClick={importTable} disabled={!page || busyText !== null}>
+          ⬆ インポート
         </button>
         <button onClick={() => setReloadKey((k) => k + 1)} disabled={loading}>
           再読込

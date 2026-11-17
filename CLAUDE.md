@@ -90,6 +90,7 @@ React UI
 | `policy.ts` | 環境別ポリシーの型・初期値（`DEFAULT_POLICY`）・判定関数 `permissionFor` |
 | `App.tsx` | レイアウト（タイトルバー・サイドバー・タブ帯・サブタブ・クエリ履歴・下の帯）。接続一覧・選択・開いているタブを持つ |
 | `components/QueryPad.tsx` | SQL の入力と結果。ポリシーで判定してから実行し、履歴に記録する |
+| `transfer.rs` | NDJSON の全件入出力、DB のダンプ（ZIP）・リストア。バイナリ列は `{"$binary": base64}`。インポートは 1 トランザクション、INSERT はまとめて送る |
 | `components/QueryLogPanel.tsx` | クエリ履歴（時刻・結果・所要時間・接続/DB・クエリ） |
 | `lib/sqlOperation.ts` | 文の先頭キーワードから操作（読み取り／queryWrite／queryDdl）を判定。簡易判定で、DB の権限の代わりにはならない |
 | `components/Sidebar.tsx` | 接続 → DB → テーブルのツリー。接続・切断・編集・削除。切断・保存時は一覧キャッシュを捨てる |
@@ -152,6 +153,8 @@ Linux デスクトップ（Tauri）の共通ルールに従う。`~/.claude/CLAU
 - SSH トンネル経由の接続（鍵ファイル・パスワード、ホストキーの TOFU）
 - テーブルの中身の表示（50 行ずつ、前後のページ送り。`fetch_table_page` は `SHOW COLUMNS` で列名を取り、0 件でも見出しを出す）
 - 行の追加・編集・削除（主キーで特定。`TableView.tsx` の `guarded()` でポリシー判定）
+- テーブルの全件エクスポート・インポート（NDJSON。`transfer.rs`。件数の上限なし。インポートはポリシーの「インポート」で判定）
+- DB のダンプ・リストア（ZIP。`schema/<表>.sql`（SHOW CREATE TABLE）と `data/<表>.ndjson`。リストアは無いテーブルだけ作り、データを追加する。ポリシーの「DB リストア」で判定）
 - クエリパッド（タブの「クエリ」。`execute_query` で SQL を実行。文の先頭キーワードで読み取り／queryWrite／queryDdl を判定：`lib/sqlOperation.ts`）と、クエリ履歴パネル（下の帯の「クエリ履歴」。直近 500 件）
 - サイドバーのツリー（接続 → DB → テーブル）、テーブル選択時の表示は仮
 - 環境別ポリシーの型と初期値
