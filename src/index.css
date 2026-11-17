@@ -509,3 +509,16 @@ textarea:focus {
   color: var(--text-muted);
   align-self: center;
 }
+
+/* 環境などの選択欄。標準の矢印を外し、独自の矢印 SVG を使う（文字が切れないよう行の高さを指定） */
+select {
+  appearance: none;
+  -webkit-appearance: none;
+  background-color: var(--bg3);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M0 0l5 6 5-6z' fill='%23a6adc8'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 8px center;
+  padding: 0 24px 0 8px;
+  line-height: 22px;
+  cursor: pointer;
+}
