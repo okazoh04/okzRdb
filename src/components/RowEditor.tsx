@@ -47,17 +47,17 @@ export default function RowEditor({ mode, columns, primaryKey, initial, onSubmit
   }
 
   return (
-    <div className="modal-overlay" onMouseDown={onCancel}>
-      <div className="modal row-editor" onMouseDown={(e) => e.stopPropagation()}>
-        <div className="modal-title">{mode === "insert" ? "行を追加" : "行を編集"}</div>
+    <div className="modal-overlay" onClick={onCancel}>
+      <div className="modal wide" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-head"><span className="modal-title">{mode === "insert" ? "行を追加" : "行を編集"}</span></div>
 
         <div className="row-fields">
           {columns.map((col, i) => {
             const isKey = primaryKey.includes(col);
             const f = fields[i];
             return (
-              <div className="form-row" key={col}>
-                <span title={isKey ? "主キー" : undefined}>
+              <div className="field" key={col}>
+                <span className="field-label" title={isKey ? "主キー" : undefined}>
                   {isKey ? "🔑 " : ""}
                   {col}
                 </span>

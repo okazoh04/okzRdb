@@ -1,4 +1,11 @@
+*, *::before, *::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
 :root {
+  color-scheme: dark;
   --bg: #1e1e2e;
   --bg2: #181825;
   --bg3: #11111b;
@@ -14,516 +21,161 @@
   --red: #f38ba8;
   --yellow: #f9e2af;
   --orange: #fab387;
-
-  color-scheme: dark;
-  font-family: 'Segoe UI', 'Noto Sans JP', sans-serif;
-  font-size: 13px;
-  color: var(--text);
-  background: var(--bg);
 }
 
-* {
-  box-sizing: border-box;
-}
-
-html,
-body,
-#root {
-  margin: 0;
+html, body, #root {
   height: 100%;
-  overflow: hidden;
-}
-
-body {
+  font-family: 'Segoe UI', 'Noto Sans JP', sans-serif;
   background: var(--bg);
+  color: var(--text);
+  font-size: 13px;
 }
 
-button,
-input,
-select,
-textarea {
-  font: inherit;
-  color: inherit;
-}
-
+/* ボタン・入力欄の大きさは okzTerminal / okzFile / okzTorrent と同じ（高さ 24px・角丸 6px・文字 12px） */
 button {
-  background: var(--surface);
+  cursor: pointer;
   border: none;
   border-radius: 6px;
-  height: 24px;
+  min-height: 24px;
   padding: 0 10px;
   font-size: 12px;
-  cursor: pointer;
+  background: var(--surface);
+  color: var(--text);
+  transition: background 0.15s;
 }
 
-button:hover:not(:disabled) {
-  background: var(--surface2);
-}
-
-button:disabled {
-  opacity: 0.4;
-  cursor: default;
-}
+button:hover { background: var(--surface2); }
 
 button.primary {
   background: var(--accent);
   color: var(--bg3);
   font-weight: 600;
 }
-
-button.primary:hover:not(:disabled) {
-  background: var(--accent);
-  filter: brightness(1.08);
-}
+button.primary:hover { opacity: 0.85; }
 
 button.danger {
   background: var(--red);
   color: var(--bg3);
 }
+button.danger:hover { opacity: 0.85; }
 
-button.ghost {
-  background: transparent;
+input, select {
+  background: var(--bg3);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--text);
+  height: 24px;
+  padding: 2px 8px;
+  font-size: 12px;
+  font-family: inherit;
+  outline: none;
+  transition: border-color 0.15s;
 }
-
-button.ghost:hover:not(:disabled) {
-  background: var(--surface);
-}
-
-input,
-select,
 textarea {
   background: var(--bg3);
   border: 1px solid var(--border);
   border-radius: 6px;
-  height: 24px;
-  padding: 0 8px;
+  color: var(--text);
+  padding: 6px 8px;
   font-size: 12px;
+  font-family: inherit;
   outline: none;
+  transition: border-color 0.15s;
 }
-
-input:focus,
-select:focus,
-textarea:focus {
+input:focus, textarea:focus, select:focus {
   border-color: var(--accent);
 }
 
-::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+select {
+  appearance: none;
+  -webkit-appearance: none;
+  padding: 2px 22px 2px 8px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%236c7086' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 8px center;
 }
 
-::-webkit-scrollbar-thumb {
-  background: var(--surface2);
-  border-radius: 3px;
+select option {
+  background: var(--bg3);
+  color: var(--text);
 }
 
-/* ---- Tauri: ウィンドウ枠 ---- */
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-track { background: var(--bg2); }
+::-webkit-scrollbar-thumb { background: var(--surface2); border-radius: 3px; }
 
-/* 掴みしろはアプリ全体の外側 5px の余白に置き、コンテンツとは重ねない（okzMongo v0.21.1 の教訓） */
-.app-root {
-  height: 100%;
-  padding: 5px;
-  display: flex;
-  flex-direction: column;
-}
-
-.resize-edge {
-  position: fixed;
-  z-index: 100;
-}
-.resize-edge.n  { top: 0; left: 10px; right: 10px; height: 5px; cursor: ns-resize; }
-.resize-edge.s  { bottom: 0; left: 10px; right: 10px; height: 5px; cursor: ns-resize; }
-.resize-edge.e  { right: 0; top: 10px; bottom: 10px; width: 5px; cursor: ew-resize; }
-.resize-edge.w  { left: 0; top: 10px; bottom: 10px; width: 5px; cursor: ew-resize; }
-.resize-edge.nw-top    { top: 0; left: 0; width: 10px; height: 5px; cursor: nwse-resize; }
-.resize-edge.nw-left   { top: 0; left: 0; width: 5px; height: 10px; cursor: nwse-resize; }
-.resize-edge.ne-top    { top: 0; right: 0; width: 10px; height: 5px; cursor: nesw-resize; }
-.resize-edge.ne-right  { top: 0; right: 0; width: 5px; height: 10px; cursor: nesw-resize; }
-.resize-edge.se-bottom { bottom: 0; right: 0; width: 10px; height: 5px; cursor: nwse-resize; }
-.resize-edge.se-right  { bottom: 0; right: 0; width: 5px; height: 10px; cursor: nwse-resize; }
-.resize-edge.sw-bottom { bottom: 0; left: 0; width: 10px; height: 5px; cursor: nesw-resize; }
-.resize-edge.sw-left   { bottom: 0; left: 0; width: 5px; height: 10px; cursor: nesw-resize; }
-
-/* ---- タイトルバー（高さ 31px・下線 1px を含む） ---- */
-
+/* 自前のタイトルバー（TitleBar.tsx）。okzTorrent・okzTerminal・okzFile と同じ: 高さ 31px、地は一番濃い色、下に 1px の線 */
 .titlebar {
   height: 31px;
-  flex: none;
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   gap: 4px;
   padding: 0 2px;
   background: var(--bg3);
   border-bottom: 1px solid var(--border);
-}
-
-.titlebar .app-name {
-  padding: 0 10px;
-  font-size: 14px;
-  font-weight: 700;
-  color: var(--accent2);
   user-select: none;
+  font-size: 12px;
 }
-
-.titlebar .drag-space {
-  flex: 1;
-  height: 100%;
+.titlebar-title {
+  margin-left: 10px;
+  color: var(--accent2);
+  font-weight: 700;
+  font-size: 14px;
 }
-
-.window-btn {
+.titlebar-crumb {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 8px;
+  color: var(--text-muted);
+}
+.titlebar-sep {
+  color: var(--text-muted);
+}
+/* 窓の操作ボタン・設定・About: 22px の円形。印は 18px の線画（文字色で描く） */
+button.winbtn {
   width: 22px;
   height: 22px;
+  min-width: 0;
+  min-height: 0;
   padding: 0;
+  margin: 0;
   border-radius: 50%;
-  background: transparent;
+  background: none;
   color: var(--text-sub);
-  display: inline-flex;
+  display: flex;
   align-items: center;
   justify-content: center;
+  flex-shrink: 0;
 }
-
-.window-btn svg {
-  width: 18px;
-  height: 18px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.5;
-}
-
-.window-btn:hover:not(:disabled) {
+button.winbtn:hover {
   background: var(--surface);
   color: var(--text);
 }
-
-.window-btn.close:hover:not(:disabled) {
+button.winbtn.winclose:hover {
   background: var(--red);
   color: var(--bg3);
 }
-
-/* ---- ボディ（サイドバー＋メイン） ---- */
-
-.body {
-  flex: 1;
-  min-height: 0;
-  display: flex;
+button.winbtn svg {
+  width: 18px;
+  height: 18px;
+  display: block;
 }
 
-.sidebar {
-  flex: none;
-  background: var(--bg2);
-  border-right: 1px solid var(--border);
-  overflow: auto;
-}
+/* ---- okzRdb 固有：フレームの掴みしろ位置は App.tsx の ResizeHandles（TitleBar.tsx）で決める ---- */
 
-.main {
-  flex: 1;
-  min-width: 0;
+/* 窓の外側 5px の余白（掴みしろの帯を置く場所）。コンテンツはこの内側に収める */
+.app-root {
+  height: 100vh;
+  padding: 5px;
   display: flex;
-  align-items: center;
-  justify-content: center;
+  flex-direction: column;
+  overflow: hidden;
   background: var(--bg);
 }
 
-.empty-hint {
-  color: var(--text-muted);
-  font-size: 13px;
-}
-
-/* ---- ステータスバー（高さ 24px） ---- */
-
-.statusbar {
-  height: 24px;
-  flex: none;
-  display: flex;
-  align-items: center;
-  padding: 0 10px;
-  background: var(--bg3);
-  border-top: 1px solid var(--border);
-  font-size: 11px;
-  color: var(--text-muted);
-}
-
-.spacer {
-  flex: 1;
-}
-
-/* ---- メイン：情報表示 ---- */
-
-.pane-info {
-  text-align: center;
-  color: var(--text-sub);
-}
-
-.pane-info h2 {
-  margin: 0 0 8px;
-  font-size: 16px;
-  color: var(--accent2);
-}
-
-/* ---- サイドバー：ツリー ---- */
-
-.tree {
-  padding: 6px 0;
-  font-size: 12px;
-}
-
-.tree-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 4px 10px 8px;
-  color: var(--text-muted);
-  font-size: 11px;
-  text-transform: uppercase;
-}
-
-.tree-empty {
-  padding: 8px 10px;
-  color: var(--text-muted);
-  line-height: 1.6;
-}
-
-.tree-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  height: 26px;
-  padding: 0 8px 0 10px;
-  cursor: pointer;
-  white-space: nowrap;
-  color: var(--text);
-}
-
-.tree-row:hover {
-  background: var(--surface);
-}
-
-.tree-row.selected {
-  background: var(--surface2);
-}
-
-.tree-row.indent-1 {
-  padding-left: 26px;
-}
-
-.tree-row.indent-2 {
-  padding-left: 42px;
-}
-
-.tree-arrow {
-  width: 10px;
-  flex: none;
-  color: var(--text-muted);
-  font-size: 10px;
-}
-
-.tree-label {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.dot {
-  width: 7px;
-  height: 7px;
-  flex: none;
-  border-radius: 50%;
-  background: var(--surface2);
-}
-
-.dot.on {
-  background: var(--green);
-}
-
-.env-badge {
-  flex: none;
-  padding: 0 5px;
-  border-radius: 4px;
-  font-size: 10px;
-  line-height: 15px;
-  background: var(--surface);
-  color: var(--text-sub);
-}
-
-.env-badge.production {
-  background: var(--red);
-  color: var(--bg3);
-}
-
-.env-badge.staging {
-  background: var(--yellow);
-  color: var(--bg3);
-}
-
-.tree-actions {
-  display: none;
-  gap: 2px;
-}
-
-.tree-row:hover .tree-actions {
-  display: flex;
-}
-
-.tree-btn {
-  height: 20px;
-  padding: 0 6px;
-  font-size: 11px;
-  background: var(--surface2);
-}
-
-.tree-btn.danger {
-  background: var(--red);
-  color: var(--bg3);
-}
-
-.tree-error {
-  padding: 2px 10px 4px 26px;
-  color: var(--red);
-  font-size: 11px;
-  word-break: break-all;
-}
-
-/* ---- モーダル（接続フォーム） ---- */
-
-.modal-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 50;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: rgba(17, 17, 27, 0.6);
-}
-
-.modal {
-  width: 440px;
-  max-width: calc(100vw - 32px);
-  padding: 16px 18px;
-  background: var(--bg2);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-}
-
-.modal-title {
-  margin-bottom: 12px;
-  font-size: 14px;
-  font-weight: 700;
-  color: var(--accent2);
-}
-
-.form-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin-bottom: 8px;
-  color: var(--text-sub);
-}
-
-.form-row > span {
-  width: 120px;
-  flex: none;
-  text-align: right;
-}
-
-.form-row > input,
-.form-row > select {
-  flex: 1;
-  min-width: 0;
-}
-
-.form-row.check input {
-  width: 14px;
-  height: 14px;
-}
-
-.form-inline {
-  flex: 1;
-  display: flex;
-  gap: 6px;
-  min-width: 0;
-}
-
-.form-inline input {
-  flex: 1;
-  min-width: 0;
-}
-
-.form-inline input.port {
-  flex: none;
-  width: 80px;
-}
-
-.form-ok,
-.form-error {
-  margin: 8px 0 0;
-  font-size: 12px;
-  word-break: break-all;
-}
-
-.form-ok {
-  color: var(--green);
-}
-
-.form-error {
-  color: var(--red);
-}
-
-.modal-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: 14px;
-}
-
-/* サイドバーの幅変更の区切り線（幅 5px・ドラッグ可能） */
-.sidebar-resizer {
-  flex: none;
-  width: 5px;
-  cursor: col-resize;
-}
-
-.sidebar-resizer:hover {
-  background: var(--border);
-}
-
-.form-section {
-  margin-top: 6px;
-  padding-top: 8px;
-  border-top: 1px solid var(--border);
-}
-
-.form-hint {
-  margin: -2px 0 8px 130px;
-  color: var(--text-muted);
-  font-size: 11px;
-}
-
-.fingerprint {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 11px;
-  color: var(--text-muted);
-  align-self: center;
-}
-
-/* 環境などの選択欄。標準の矢印を外し、独自の矢印 SVG を使う（文字が切れないよう行の高さを指定） */
-select {
-  appearance: none;
-  -webkit-appearance: none;
-  background-color: var(--bg3);
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M0 0l5 6 5-6z' fill='%23a6adc8'/%3E%3C/svg%3E");
-  background-repeat: no-repeat;
-  background-position: right 8px center;
-  padding: 0 24px 0 8px;
-  line-height: 22px;
-  cursor: pointer;
-}
-
-/* ---- テーブル表示（閲覧） ---- */
+/* ---- テーブル表示（閲覧・行の操作） ---- */
 
 .table-view {
   width: 100%;
@@ -536,11 +188,11 @@ select {
 
 .tv-toolbar {
   flex: none;
-  height: 32px;
+  min-height: 32px;
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 0 10px;
+  padding: 4px 10px;
   background: var(--bg2);
   border-bottom: 1px solid var(--border);
   font-size: 12px;
@@ -548,7 +200,7 @@ select {
 
 .tv-title {
   font-weight: 600;
-  color: var(--accent2);
+  color: var(--yellow);
 }
 
 .tv-count {
@@ -565,6 +217,20 @@ select {
   color: var(--red);
   font-size: 12px;
   word-break: break-all;
+}
+
+.tv-ok {
+  flex: none;
+  padding: 6px 10px;
+  color: var(--green);
+  font-size: 12px;
+}
+
+.tv-hint {
+  flex: none;
+  padding: 4px 10px;
+  color: var(--yellow);
+  font-size: 11px;
 }
 
 .grid-wrap {
@@ -618,22 +284,6 @@ table.grid td.grid-empty {
   color: var(--text-muted);
 }
 
-/* ---- テーブル表示：行の操作 ---- */
-
-.tv-ok {
-  flex: none;
-  padding: 6px 10px;
-  color: var(--green);
-  font-size: 12px;
-}
-
-.tv-hint {
-  flex: none;
-  padding: 4px 10px;
-  color: var(--yellow);
-  font-size: 11px;
-}
-
 table.grid th.act-col,
 table.grid td.act-col {
   position: sticky;
@@ -661,10 +311,133 @@ table.grid td.act-col {
   background: var(--red);
 }
 
-/* 行の編集フォーム */
+/* ---- モーダル（接続・ポリシー設定と同じ見た目） ---- */
 
-.row-editor {
+.modal-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.55);
+}
+
+.modal {
+  width: 500px;
+  max-width: 92vw;
+  max-height: 90vh;
+  overflow: auto;
+  padding: 20px;
+  background: var(--bg2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4);
+}
+
+.modal.narrow {
+  width: 400px;
+}
+
+.modal.wide {
   width: 560px;
+}
+
+.modal-head {
+  display: flex;
+  align-items: center;
+  margin-bottom: 14px;
+}
+
+.modal-title {
+  flex: 1;
+  color: var(--accent2);
+  font-weight: 700;
+  font-size: 14px;
+}
+
+.modal-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.spacer {
+  flex: 1;
+}
+
+.form-section-title {
+  margin-bottom: 4px;
+  color: var(--accent);
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.field {
+  margin-bottom: 8px;
+}
+
+.field-label {
+  display: block;
+  margin-bottom: 2px;
+  color: var(--text-muted);
+  font-size: 10px;
+}
+
+.field input,
+.field select {
+  width: 100%;
+}
+
+.field-inline {
+  display: flex;
+  gap: 6px;
+}
+
+.field-inline input.port {
+  width: 80px;
+  flex: none;
+}
+
+.field-hint {
+  margin: -4px 0 8px;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.fingerprint {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--text-muted);
+  align-self: center;
+}
+
+.form-ok,
+.form-error {
+  margin-top: 8px;
+  font-size: 12px;
+  word-break: break-all;
+}
+
+.form-ok {
+  color: var(--green);
+}
+
+.form-error {
+  color: var(--red);
+}
+
+.confirm-message {
+  margin: 4px 0 0;
+  line-height: 1.6;
+  color: var(--text);
 }
 
 .row-fields {
@@ -673,20 +446,15 @@ table.grid td.act-col {
   padding-right: 4px;
 }
 
-.row-fields .form-row > span {
-  width: 150px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.row-fields .field-label {
   font-family: 'Consolas', 'Noto Sans Mono CJK JP', monospace;
-  font-size: 12px;
 }
 
 .null-toggle {
   display: flex;
   align-items: center;
   gap: 4px;
-  flex: none;
+  margin-top: 2px;
   color: var(--text-muted);
   font-size: 11px;
 }
@@ -696,12 +464,19 @@ table.grid td.act-col {
   height: 14px;
 }
 
-.confirm {
-  width: 400px;
+/* 環境などの選択欄（矢印は okzMongo と同じ SVG） */
+.policy-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
 }
 
-.confirm-message {
-  margin: 4px 0 0;
-  line-height: 1.6;
-  color: var(--text);
+.policy-table th,
+.policy-table td {
+  padding: 6px 8px;
+  text-align: center;
+}
+
+.policy-table tr {
+  border-top: 1px solid var(--border);
 }

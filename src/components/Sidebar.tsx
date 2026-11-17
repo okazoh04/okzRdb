@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 import { api, errorText } from "../api";
+import { ENV_COLOR, ENV_LABEL } from "../policy";
 import type { ConnectionConfig, Selection } from "../types";
-import { ENV_LABEL } from "./ConnectionForm";
+import ConfirmDialog from "./ConfirmDialog";
+import ContextMenu from "./ContextMenu";
 
 type Props = {
   connections: ConnectionConfig[];
@@ -19,6 +21,9 @@ type Props = {
 const dbKey = (connId: string, db: string) => `${connId}/${db}`;
 const connOf = (key: string) => key.split("/")[0];
 
+// 接続行・DB 行の共通の見た目（okzMongo のサイドバーと同じ）
+const iconBtn: React.CSSProperties = { fontSize: 13, padding: "3px 7px", background: "none", flexShrink: 0 };
+
 export default function Sidebar({
   connections,
   connectedIds,
@@ -35,7 +40,9 @@ export default function Sidebar({
   const [dbOpen, setDbOpen] = useState<Record<string, boolean>>({});
   const [tables, setTables] = useState<Record<string, string[]>>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
-  const [confirmRemove, setConfirmRemove] = useState<string | null>(null);
+  const [connecting, setConnecting] = useState<string | null>(null);
+  const [connMenu, setConnMenu] = useState<{ id: string; x: number; y: number } | null>(null);
+  const [confirmRemove, setConfirmRemove] = useState<ConnectionConfig | null>(null);
 
   // 切断・保存（プールを閉じる）されたら、その接続の一覧キャッシュを捨てる
   useEffect(() => {
@@ -45,11 +52,11 @@ export default function Sidebar({
     setTables((t) => Object.fromEntries(Object.entries(t).filter(([k]) => keep(connOf(k)))));
   }, [connectedIds]);
 
-  const setError = (id: string, text: string) =>
-    setErrors((e) => ({ ...e, [id]: text }));
+  const setError = (id: string, text: string) => setErrors((e) => ({ ...e, [id]: text }));
 
   async function loadDatabases(c: ConnectionConfig) {
     setError(c.id, "");
+    setConnecting(c.id);
     try {
       if (!connectedIds.has(c.id)) {
         await api.connect(c.id);
@@ -59,17 +66,14 @@ export default function Sidebar({
       setDbs((d) => ({ ...d, [c.id]: list }));
     } catch (e) {
       setError(c.id, errorText(e));
+    } finally {
+      setConnecting(null);
     }
   }
 
-  async function toggleConnection(c: ConnectionConfig) {
-    onSelect({ connectionId: c.id, database: null, table: null });
-    if (expanded[c.id]) {
-      setExpanded((x) => ({ ...x, [c.id]: false }));
-      return;
-    }
+  async function connect(c: ConnectionConfig) {
     setExpanded((x) => ({ ...x, [c.id]: true }));
-    if (!dbs[c.id]) await loadDatabases(c);
+    await loadDatabases(c);
   }
 
   async function disconnect(c: ConnectionConfig) {
@@ -98,102 +102,219 @@ export default function Sidebar({
     }
   }
 
-  function onRemoveClick(c: ConnectionConfig) {
-    // 1 回目は確認状態にし、2 回目で実際に削除する
-    if (confirmRemove !== c.id) return setConfirmRemove(c.id);
-    setConfirmRemove(null);
-    onRemove(c);
-  }
-
   return (
-    <div className="tree">
-      <div className="tree-head">
-        <span>接続</span>
-        <button className="tree-btn" onClick={onAdd}>
+    <div style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
+      {/* ヘッダー */}
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          padding: "8px 10px",
+          borderBottom: "1px solid var(--border)",
+          background: "var(--bg3)",
+          flexShrink: 0,
+        }}
+      >
+        <span style={{ color: "var(--accent)", fontWeight: 700, fontSize: 13, flex: 1 }}>接続</span>
+        <button className="primary" onClick={onAdd} style={{ fontSize: 12, padding: "4px 10px" }}>
           ＋ 追加
         </button>
       </div>
 
-      {connections.length === 0 && (
-        <div className="tree-empty">接続がありません。「＋ 追加」から登録してください。</div>
-      )}
+      {/* ツリー */}
+      <div style={{ flex: 1, overflow: "auto" }}>
+        {connections.length === 0 && (
+          <div style={{ padding: "12px 10px", color: "var(--text-muted)", lineHeight: 1.6, fontSize: 12 }}>
+            接続がありません。「＋ 追加」から登録してください。
+          </div>
+        )}
 
-      {connections.map((c) => {
-        const isOpen = !!expanded[c.id];
-        const connected = connectedIds.has(c.id);
-        const isSelected = selection?.connectionId === c.id && selection.database === null;
-        return (
-          <div key={c.id}>
-            <div
-              className={`tree-row${isSelected ? " selected" : ""}`}
-              onClick={() => void toggleConnection(c)}
-            >
-              <span className="tree-arrow">{isOpen ? "▾" : "▸"}</span>
-              <span className={`dot${connected ? " on" : ""}`} />
-              <span className="tree-label">{c.name}</span>
-              <span className={`env-badge ${c.environment}`}>{ENV_LABEL[c.environment]}</span>
-              <span className="tree-actions" onClick={(e) => e.stopPropagation()}>
-                {connected && (
-                  <button className="tree-btn" onClick={() => void disconnect(c)}>
-                    切断
+        {connections.map((c) => {
+          const isConnected = connectedIds.has(c.id);
+          const isOpen = !!expanded[c.id];
+          const dbList = dbs[c.id] ?? [];
+          const isConnSelected = selection?.connectionId === c.id && selection.database === null;
+
+          return (
+            <div key={c.id}>
+              {/* 接続行 */}
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 4,
+                  padding: "5px 8px",
+                  background: isConnSelected ? "var(--surface)" : "var(--bg2)",
+                  borderBottom: "1px solid var(--border)",
+                }}
+              >
+                <span style={{ fontSize: 11, color: isConnected ? "var(--green)" : "var(--text-muted)" }}>
+                  {isConnected ? "●" : "○"}
+                </span>
+                <span
+                  onClick={() => {
+                    if (isConnected) setExpanded((x) => ({ ...x, [c.id]: !x[c.id] }));
+                    onSelect({ connectionId: c.id, database: null, table: null });
+                  }}
+                  style={{
+                    flex: 1,
+                    fontSize: 13,
+                    fontWeight: 600,
+                    color: isConnected ? "var(--text)" : "var(--text-muted)",
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
+                    whiteSpace: "nowrap",
+                    cursor: "pointer",
+                  }}
+                >
+                  {c.name}
+                </span>
+                <span
+                  style={{
+                    fontSize: 9,
+                    fontWeight: 700,
+                    padding: "1px 5px",
+                    borderRadius: 3,
+                    color: ENV_COLOR[c.environment],
+                    border: `1px solid ${ENV_COLOR[c.environment]}`,
+                    flexShrink: 0,
+                  }}
+                >
+                  {ENV_LABEL[c.environment]}
+                </span>
+                {isConnected && (
+                  <button
+                    onClick={() => void loadDatabases(c)}
+                    style={iconBtn}
+                    title="データベース一覧を再読み込み"
+                  >
+                    ↻
                   </button>
                 )}
-                <button className="tree-btn" onClick={() => onEdit(c)}>
-                  編集
-                </button>
+                {isConnected ? (
+                  <button
+                    onClick={() => void disconnect(c)}
+                    style={{ fontSize: 12, padding: "4px 10px", color: "var(--red)", flexShrink: 0 }}
+                  >
+                    切断
+                  </button>
+                ) : (
+                  <button
+                    className="primary"
+                    onClick={() => void connect(c)}
+                    disabled={connecting === c.id}
+                    style={{ fontSize: 12, padding: "4px 10px", flexShrink: 0 }}
+                  >
+                    {connecting === c.id ? "接続中…" : "接続"}
+                  </button>
+                )}
                 <button
-                  className={`tree-btn${confirmRemove === c.id ? " danger" : ""}`}
-                  onClick={() => onRemoveClick(c)}
+                  onClick={(e) => {
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    setConnMenu({ id: c.id, x: rect.right - 150, y: rect.bottom + 2 });
+                  }}
+                  title="その他の操作"
+                  style={{ fontSize: 12, padding: "4px 9px", flexShrink: 0, lineHeight: 1 }}
                 >
-                  {confirmRemove === c.id ? "本当に削除" : "削除"}
+                  ⋯
                 </button>
-              </span>
-            </div>
+              </div>
 
-            {errors[c.id] && <div className="tree-error">{errors[c.id]}</div>}
+              {connMenu?.id === c.id && (
+                <ContextMenu
+                  x={connMenu.x}
+                  y={connMenu.y}
+                  onClose={() => setConnMenu(null)}
+                  items={[
+                    { label: "編集", onClick: () => onEdit(c) },
+                    { label: "削除", onClick: () => setConfirmRemove(c), danger: true },
+                  ]}
+                />
+              )}
 
-            {isOpen &&
-              connected &&
-              (dbs[c.id] ?? []).map((db) => {
-                const key = dbKey(c.id, db);
-                const dbSelected =
-                  selection?.connectionId === c.id &&
-                  selection.database === db &&
-                  selection.table === null;
-                return (
-                  <div key={key}>
-                    <div
-                      className={`tree-row indent-1${dbSelected ? " selected" : ""}`}
-                      onClick={() => void toggleDatabase(c.id, db)}
-                    >
-                      <span className="tree-arrow">{dbOpen[key] ? "▾" : "▸"}</span>
-                      <span className="tree-label">{db}</span>
+              {errors[c.id] && (
+                <div
+                  style={{ padding: "4px 10px", background: "var(--bg3)", color: "var(--red)", fontSize: 11, wordBreak: "break-all" }}
+                >
+                  {errors[c.id]}
+                </div>
+              )}
+
+              {/* DB 一覧（接続中のみ） */}
+              {isOpen &&
+                isConnected &&
+                dbList.map((db) => {
+                  const key = dbKey(c.id, db);
+                  const open = !!dbOpen[key];
+                  const isDbSelected =
+                    selection?.connectionId === c.id && selection.database === db && selection.table === null;
+                  return (
+                    <div key={key}>
+                      <div
+                        onClick={() => void toggleDatabase(c.id, db)}
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          gap: 4,
+                          padding: "3px 6px 3px 16px",
+                          cursor: "pointer",
+                          borderRadius: 3,
+                          background: isDbSelected ? "var(--surface2)" : "transparent",
+                        }}
+                      >
+                        <span style={{ fontSize: 12, color: "var(--text-muted)", width: 12 }}>{open ? "▾" : "▸"}</span>
+                        <span style={{ color: "var(--yellow)", fontSize: 13, flex: 1 }}>{db}</span>
+                      </div>
+
+                      {open && (
+                        <div style={{ paddingLeft: 28 }}>
+                          {(tables[key] ?? []).map((t) => {
+                            const isSel =
+                              selection?.connectionId === c.id && selection.database === db && selection.table === t;
+                            return (
+                              <div
+                                key={t}
+                                onClick={() => onSelect({ connectionId: c.id, database: db, table: t })}
+                                style={{
+                                  padding: "2px 6px",
+                                  cursor: "pointer",
+                                  borderRadius: 3,
+                                  fontSize: 12,
+                                  color: "var(--text)",
+                                  overflow: "hidden",
+                                  textOverflow: "ellipsis",
+                                  whiteSpace: "nowrap",
+                                  background: isSel ? "var(--surface2)" : "transparent",
+                                }}
+                              >
+                                {t}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
                     </div>
-                    {dbOpen[key] &&
-                      (tables[key] ?? []).map((t) => {
-                        const tSelected =
-                          selection?.connectionId === c.id &&
-                          selection.database === db &&
-                          selection.table === t;
-                        return (
-                          <div
-                            key={t}
-                            className={`tree-row indent-2${tSelected ? " selected" : ""}`}
-                            onClick={() =>
-                              onSelect({ connectionId: c.id, database: db, table: t })
-                            }
-                          >
-                            <span className="tree-arrow" />
-                            <span className="tree-label">{t}</span>
-                          </div>
-                        );
-                      })}
-                  </div>
-                );
-              })}
-          </div>
-        );
-      })}
+                  );
+                })}
+            </div>
+          );
+        })}
+      </div>
+
+      {confirmRemove && (
+        <ConfirmDialog
+          title="接続の削除"
+          message={`「${confirmRemove.name}」の接続設定を削除します。保存済みのパスワードも消えます。`}
+          environment={confirmRemove.environment}
+          danger
+          onCancel={() => setConfirmRemove(null)}
+          onConfirm={() => {
+            const c = confirmRemove;
+            setConfirmRemove(null);
+            onRemove(c);
+          }}
+        />
+      )}
     </div>
   );
 }

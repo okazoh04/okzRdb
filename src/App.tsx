@@ -1,34 +1,16 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import type { MouseEvent } from "react";
-import { getCurrentWindow } from "@tauri-apps/api/window";
 import { api, errorText } from "./api";
+import { ENV_COLOR } from "./policy";
 import type { ConnectionConfig, Selection } from "./types";
+import About from "./components/About";
 import ConnectionForm from "./components/ConnectionForm";
+import PolicySettings from "./components/PolicySettings";
 import Sidebar from "./components/Sidebar";
 import TableView from "./components/TableView";
+import TitleBar, { ResizeHandles } from "./components/TitleBar";
 
-type ResizeDirection = Parameters<ReturnType<typeof getCurrentWindow>["startResizeDragging"]>[0];
-
-// 窓の掴みしろ。外側 5px の余白（.app-root の padding）の中だけに置き、コンテンツとは重ねない。
-// 角は 10px 幅の帯を 2 本（上下の辺の帯と左右の辺の帯）に分けて、帯の中に収める
-const RESIZE_HANDLES: [string, ResizeDirection][] = [
-  ["n", "North"], ["s", "South"], ["e", "East"], ["w", "West"],
-  ["nw-top", "NorthWest"], ["nw-left", "NorthWest"],
-  ["ne-top", "NorthEast"], ["ne-right", "NorthEast"],
-  ["se-bottom", "SouthEast"], ["se-right", "SouthEast"],
-  ["sw-bottom", "SouthWest"], ["sw-left", "SouthWest"],
-];
-
-// OS の枠を外した decorations: false の代わりに、自前の掴みしろで窓の大きさを変える
-function startResize(dir: ResizeDirection) {
-  return (e: MouseEvent) => {
-    if (e.button !== 0) return;
-    e.preventDefault();
-    void getCurrentWindow().startResizeDragging(dir);
-  };
-}
-
-// サイドバーの幅（220〜600px）。localStorage に保存する
+// サイドバーの幅（220〜600px）。localStorage に保存する（okzMongo と同じ作り）
 const SIDEBAR_MIN = 220;
 const SIDEBAR_MAX = 600;
 const SIDEBAR_DEFAULT = 260;
@@ -39,41 +21,31 @@ function loadSidebarWidth(): number {
     const saved = Number(localStorage.getItem(SIDEBAR_KEY));
     if (saved >= SIDEBAR_MIN && saved <= SIDEBAR_MAX) return saved;
   } catch {
-    // localStorage が使えない環境では既定値を使う
+    // localStorage が使えない環境では既定値
   }
   return SIDEBAR_DEFAULT;
 }
 
-function TitleBar() {
-  const win = getCurrentWindow();
-  return (
-    <div className="titlebar">
-      <span className="app-name">okzRdb</span>
-      <div className="drag-space" data-tauri-drag-region onDoubleClick={() => void win.toggleMaximize()} />
-      <button className="window-btn" title="最小化" onClick={() => void win.minimize()}>
-        <svg viewBox="0 0 18 18"><line x1="4" y1="9" x2="14" y2="9" /></svg>
-      </button>
-      <button className="window-btn" title="最大化" onClick={() => void win.toggleMaximize()}>
-        <svg viewBox="0 0 18 18"><rect x="4" y="4" width="10" height="10" rx="1" /></svg>
-      </button>
-      <button className="window-btn close" title="閉じる" onClick={() => void win.close()}>
-        <svg viewBox="0 0 18 18"><line x1="5" y1="5" x2="13" y2="13" /><line x1="13" y1="5" x2="5" y2="13" /></svg>
-      </button>
-    </div>
-  );
-}
+// 開いているタブはテーブル単位。タブの識別子
+const tabKey = (s: Selection) => `${s.connectionId}::${s.database ?? ""}::${s.table ?? ""}`;
 
 type FormState = { initial: ConnectionConfig | null } | null;
 
 export default function App() {
   const [connections, setConnections] = useState<ConnectionConfig[]>([]);
   const [connectedIds, setConnectedIds] = useState<Set<string>>(new Set());
+  // サイドバーで選んでいる位置（ハイライト用）
   const [selection, setSelection] = useState<Selection | null>(null);
+  // 開いているテーブルのタブ。切り替えても閉じるまで状態（読込済みのページ・入力）を保持する
+  const [openTabs, setOpenTabs] = useState<Selection[]>([]);
+  const [activeKey, setActiveKey] = useState<string | null>(null);
   const [form, setForm] = useState<FormState>(null);
+  const [showAbout, setShowAbout] = useState(false);
+  const [showPolicy, setShowPolicy] = useState(false);
   const [notice, setNotice] = useState("");
   const [sidebarWidth, setSidebarWidth] = useState(loadSidebarWidth);
 
-  const sidebarRef = useRef<HTMLElement>(null);
+  const sidebarRef = useRef<HTMLDivElement>(null);
   const draggingSidebar = useRef(false);
   const widthRef = useRef(sidebarWidth);
   widthRef.current = sidebarWidth;
@@ -83,8 +55,7 @@ export default function App() {
     const onMove = (e: globalThis.MouseEvent) => {
       if (!draggingSidebar.current || !sidebarRef.current) return;
       const left = sidebarRef.current.getBoundingClientRect().left;
-      const w = Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, e.clientX - left));
-      setSidebarWidth(w);
+      setSidebarWidth(Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, e.clientX - left)));
     };
     const onUp = () => {
       if (!draggingSidebar.current) return;
@@ -125,8 +96,7 @@ export default function App() {
     void reload();
   }, [reload]);
 
-  const markConnected = (id: string) =>
-    setConnectedIds((s) => new Set(s).add(id));
+  const markConnected = (id: string) => setConnectedIds((s) => new Set(s).add(id));
 
   const markDisconnected = (id: string) =>
     setConnectedIds((s) => {
@@ -135,11 +105,14 @@ export default function App() {
       return next;
     });
 
+  // 接続を削除したら、その接続のタブも閉じる
   async function removeConnection(c: ConnectionConfig) {
     try {
       await api.removeConnection(c.id);
       markDisconnected(c.id);
       setSelection((s) => (s?.connectionId === c.id ? null : s));
+      setOpenTabs((tabs) => tabs.filter((t) => t.connectionId !== c.id));
+      setActiveKey((k) => (k && k.startsWith(`${c.id}::`) ? null : k));
       setNotice(`「${c.name}」を削除しました`);
       await reload();
     } catch (e) {
@@ -147,20 +120,69 @@ export default function App() {
     }
   }
 
-  // 選択中の場所（接続・DB・テーブル）を表示用の文字列にする
+  // テーブルを開く。既に開いていれば切り替えるだけ
+  const openTable = (s: Selection) => {
+    const key = tabKey(s);
+    setOpenTabs((prev) => (prev.some((t) => tabKey(t) === key) ? prev : [...prev, s]));
+    setActiveKey(key);
+  };
+
+  const closeTab = (key: string) => {
+    const idx = openTabs.findIndex((t) => tabKey(t) === key);
+    const next = openTabs.filter((t) => tabKey(t) !== key);
+    setOpenTabs(next);
+    if (key === activeKey) {
+      // 閉じたタブの右隣（無ければ左隣）をアクティブにする
+      const neighbor = next[idx] ?? next[idx - 1];
+      setActiveKey(neighbor ? tabKey(neighbor) : null);
+    }
+  };
+
+  const activeTab = openTabs.find((t) => tabKey(t) === activeKey) ?? null;
+  const activeConn = activeTab ? connections.find((c) => c.id === activeTab.connectionId) : null;
   const selectedConnection = connections.find((c) => c.id === selection?.connectionId);
-  const pathText = selection
-    ? [selectedConnection?.name, selection.database, selection.table].filter(Boolean).join(" › ")
-    : "";
 
   return (
     <div className="app-root">
-      {RESIZE_HANDLES.map(([name, dir]) => (
-        <div key={name} className={`resize-edge ${name}`} onMouseDown={startResize(dir)} />
-      ))}
-      <TitleBar />
-      <div className="body">
-        <aside className="sidebar" ref={sidebarRef} style={{ width: sidebarWidth }}>
+      <TitleBar
+        onOpenSettings={() => setShowPolicy(true)}
+        onOpenAbout={() => setShowAbout(true)}
+        breadcrumb={
+          activeTab &&
+          activeConn && (
+            <>
+              <span data-tauri-drag-region style={{ color: "var(--green)" }}>
+                {activeConn.name}
+              </span>
+              <span data-tauri-drag-region className="titlebar-sep">
+                ▸
+              </span>
+              <span data-tauri-drag-region style={{ color: "var(--yellow)" }}>
+                {activeTab.database}
+              </span>
+              <span data-tauri-drag-region className="titlebar-sep">
+                ▸
+              </span>
+              <span data-tauri-drag-region>{activeTab.table}</span>
+            </>
+          )
+        }
+      />
+
+      {/* ボディ：サイドバーとメイン */}
+      <div style={{ flex: 1, display: "flex", overflow: "hidden", minHeight: 0 }}>
+        <div
+          ref={sidebarRef}
+          style={{
+            width: sidebarWidth,
+            borderRight: "1px solid var(--border)",
+            background: "var(--bg2)",
+            flexShrink: 0,
+            display: "flex",
+            flexDirection: "column",
+            overflow: "hidden",
+          }}
+        >
           <Sidebar
             connections={connections}
             connectedIds={connectedIds}
@@ -170,44 +192,187 @@ export default function App() {
             onRemove={(c) => void removeConnection(c)}
             onConnected={markConnected}
             onDisconnected={markDisconnected}
-            onSelect={setSelection}
+            onSelect={(s) => {
+              setSelection(s);
+              if (s.table !== null) openTable(s);
+            }}
           />
-        </aside>
-        <div className="sidebar-resizer" onMouseDown={startSidebarDrag} />
-        <main className="main">
-          {selection?.table && selection.database ? (
-            <TableView
-              key={`${selection.connectionId}/${selection.database}/${selection.table}`}
-              connectionId={selection.connectionId}
-              environment={selectedConnection?.environment ?? "development"}
-              database={selection.database}
-              table={selection.table}
-            />
-          ) : selection?.database ? (
-            <div className="pane-info">
-              <h2>{selection.database}</h2>
-              <p>データベースを選択しました。テーブルを選んでください。</p>
-            </div>
-          ) : selectedConnection ? (
-            <div className="pane-info">
-              <h2>{selectedConnection.name}</h2>
-              <p>
-                {selectedConnection.username}@{selectedConnection.host}:{selectedConnection.port}
-                {selectedConnection.ssh ? `（SSH: ${selectedConnection.ssh.host}）` : ""}
-              </p>
-            </div>
-          ) : (
-            <div className="empty-hint">
-              {connections.length === 0
-                ? "「＋ 追加」から接続先を登録してください"
-                : "左の一覧から接続先を選択してください"}
+        </div>
+
+        {/* サイドバー幅の区切り線（ドラッグで幅を変える） */}
+        <div onMouseDown={startSidebarDrag} style={{ width: 5, cursor: "col-resize", flexShrink: 0 }} />
+
+        {/* メイン：上端の帯で接続の環境を色で示す */}
+        <div
+          style={{
+            flex: 1,
+            minWidth: 0,
+            display: "flex",
+            flexDirection: "column",
+            overflow: "hidden",
+            borderTop: `4px solid ${activeConn ? ENV_COLOR[activeConn.environment] : "transparent"}`,
+          }}
+        >
+          {openTabs.length > 0 && (
+            <div
+              style={{
+                display: "flex",
+                background: "var(--bg3)",
+                borderBottom: "1px solid var(--border)",
+                flexShrink: 0,
+                overflowX: "auto",
+              }}
+            >
+              {openTabs.map((tab) => {
+                const key = tabKey(tab);
+                const isActive = key === activeKey;
+                const connName = connections.find((c) => c.id === tab.connectionId)?.name ?? "";
+                return (
+                  <div
+                    key={key}
+                    title={`${connName} ▸ ${tab.database} ▸ ${tab.table}`}
+                    onClick={() => setActiveKey(key)}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 6,
+                      padding: "0 6px 0 12px",
+                      fontSize: 12,
+                      whiteSpace: "nowrap",
+                      cursor: "pointer",
+                      background: isActive ? "var(--bg2)" : "transparent",
+                      color: isActive ? "var(--text)" : "var(--text-muted)",
+                      borderRight: "1px solid var(--border)",
+                      borderTop: isActive ? "2px solid var(--accent)" : "2px solid transparent",
+                    }}
+                  >
+                    <span>{`${tab.database} ▸ ${tab.table}`}</span>
+                    <button
+                      title="閉じる"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        closeTab(key);
+                      }}
+                      style={{ border: "none", background: "none", padding: "0 4px", color: "inherit", fontSize: 14 }}
+                    >
+                      ×
+                    </button>
+                  </div>
+                );
+              })}
             </div>
           )}
-        </main>
+
+          {activeTab ? (
+            <>
+              {/* サブタブ（データ／クエリ）。クエリは次の段階で実装 */}
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  borderBottom: "1px solid var(--border)",
+                  background: "var(--bg2)",
+                  flexShrink: 0,
+                }}
+              >
+                <button
+                  style={{
+                    fontSize: 13,
+                    padding: "8px 18px",
+                    border: "none",
+                    borderRadius: 0,
+                    borderBottom: "2px solid var(--accent)",
+                    background: "none",
+                    color: "var(--accent)",
+                  }}
+                >
+                  データ
+                </button>
+                <button
+                  disabled
+                  title="クエリパッドは次の段階で実装します"
+                  style={{
+                    fontSize: 13,
+                    padding: "8px 18px",
+                    border: "none",
+                    borderRadius: 0,
+                    borderBottom: "2px solid transparent",
+                    background: "none",
+                    color: "var(--text-muted)",
+                  }}
+                >
+                  クエリ
+                </button>
+              </div>
+
+              {/* 開いている全タブを常時マウントし、非表示にするだけにする（読込済みデータや入力内容を保持） */}
+              <div style={{ flex: 1, overflow: "hidden", display: "flex", flexDirection: "column", minHeight: 0 }}>
+                {openTabs.map((tab) => {
+                  const key = tabKey(tab);
+                  const env = connections.find((c) => c.id === tab.connectionId)?.environment ?? "development";
+                  return (
+                    <Fragment key={key}>
+                      <div
+                        style={{
+                          display: key === activeKey ? "flex" : "none",
+                          flex: 1,
+                          flexDirection: "column",
+                          overflow: "hidden",
+                          minHeight: 0,
+                        }}
+                      >
+                        <TableView
+                          connectionId={tab.connectionId}
+                          environment={env}
+                          database={tab.database ?? ""}
+                          table={tab.table ?? ""}
+                        />
+                      </div>
+                    </Fragment>
+                  );
+                })}
+              </div>
+            </>
+          ) : (
+            <div
+              style={{
+                flex: 1,
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                color: "var(--text-muted)",
+                fontSize: 13,
+              }}
+            >
+              {connections.length === 0
+                ? "「＋ 追加」から接続先を登録してください"
+                : selectedConnection
+                  ? "左の一覧からテーブルを選択してください"
+                  : "左の一覧から接続先を選択してください"}
+            </div>
+          )}
+        </div>
       </div>
-      <div className="statusbar">
-        <span>{notice || pathText || "未接続"}</span>
-        <span className="spacer" />
+
+      {/* 下の帯 */}
+      <div
+        style={{
+          background: "var(--bg3)",
+          borderTop: "1px solid var(--border)",
+          height: 24,
+          display: "flex",
+          alignItems: "center",
+          padding: "0 10px",
+          flexShrink: 0,
+          fontSize: 11,
+          color: "var(--text-muted)",
+          gap: 8,
+        }}
+      >
+        <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+          {notice || (activeTab ? `${activeConn?.name ?? ""} ▸ ${activeTab.database} ▸ ${activeTab.table}` : "未接続")}
+        </span>
+        <span style={{ flex: 1 }} />
         <span>接続中: {connectedIds.size}</span>
       </div>
 
@@ -224,6 +389,9 @@ export default function App() {
           }}
         />
       )}
+      {showAbout && <About onClose={() => setShowAbout(false)} />}
+      {showPolicy && <PolicySettings onClose={() => setShowPolicy(false)} />}
+      <ResizeHandles />
     </div>
   );
 }

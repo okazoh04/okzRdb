@@ -1,26 +1,14 @@
 import { useEffect, useState } from "react";
 import { api, errorText } from "../api";
-import { DEFAULT_POLICY, permissionFor } from "../policy";
+import { ENV_LABEL, OP_LABEL, loadPolicy, permissionFor } from "../policy";
 import type { OperationKey } from "../policy";
 import type { EnvironmentTier, TablePage } from "../types";
 import ConfirmDialog from "./ConfirmDialog";
-import { ENV_LABEL } from "./ConnectionForm";
 import RowEditor from "./RowEditor";
 import type { CellValue } from "./RowEditor";
 
 const PAGE_SIZE = 50;
 
-const OP_LABEL: Record<OperationKey, string> = {
-  insertRow: "行の追加",
-  updateRow: "行の更新",
-  deleteRow: "行の削除",
-  dropTable: "テーブル削除",
-  truncateTable: "テーブルの TRUNCATE",
-  importTable: "インポート",
-  restoreDatabase: "DB リストア",
-  queryWrite: "クエリでの書き込み",
-  queryDdl: "クエリでの DDL",
-};
 
 type Props = {
   connectionId: string;
@@ -78,7 +66,7 @@ export default function TableView({ connectionId, environment, database, table }
 
   // ポリシーを確認する。禁止なら理由を出して false を返す
   function allowed(op: OperationKey): boolean {
-    const level = permissionFor(DEFAULT_POLICY, environment, op);
+    const level = permissionFor(loadPolicy(), environment, op);
     if (level === "block") {
       setNotice({ ok: false, text: `${ENV_LABEL[environment]}環境では「${OP_LABEL[op]}」は禁止されています` });
       return false;
@@ -89,7 +77,7 @@ export default function TableView({ connectionId, environment, database, table }
   // 書き込みを実行する。警告なら確認を挟む
   function guarded(op: OperationKey, message: string, run: () => Promise<void>, danger = false) {
     if (!allowed(op)) return;
-    const level = permissionFor(DEFAULT_POLICY, environment, op);
+    const level = permissionFor(loadPolicy(), environment, op);
     if (level === "warn") {
       setPending({ op, message, danger, run });
     } else {

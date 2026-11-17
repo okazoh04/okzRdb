@@ -1,12 +1,7 @@
 import { useState } from "react";
 import { api, errorText } from "../api";
+import { ENV_LABEL } from "../policy";
 import type { ConnectionConfig, EnvironmentTier, SshConfig } from "../types";
-
-export const ENV_LABEL: Record<EnvironmentTier, string> = {
-  production: "本番",
-  staging: "検証",
-  development: "開発",
-};
 
 const EMPTY: ConnectionConfig = {
   id: "",
@@ -30,6 +25,24 @@ const EMPTY_SSH: SshConfig = {
   hostKeyFingerprint: null,
 };
 
+function Field({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div className="field">
+      <span className="field-label">{label}</span>
+      {children}
+    </div>
+  );
+}
+
+function Section({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <div style={{ marginBottom: 12 }}>
+      <div className="form-section-title">{title}</div>
+      {children}
+    </div>
+  );
+}
+
 type Props = {
   /** null なら新規追加 */
   initial: ConnectionConfig | null;
@@ -37,6 +50,7 @@ type Props = {
   onClose: () => void;
 };
 
+// 接続の追加・編集（okzMongo の接続フォームと同じ区切り：基本・認証・SSH）
 export default function ConnectionForm({ initial, onSaved, onClose }: Props) {
   const [form, setForm] = useState<ConnectionConfig>(initial ?? EMPTY);
   const [sshOn, setSshOn] = useState(!!initial?.ssh);
@@ -74,12 +88,7 @@ export default function ConnectionForm({ initial, onSaved, onClose }: Props) {
       username: form.username.trim(),
       database: form.database?.trim() ? form.database.trim() : null,
       ssh: sshOn
-        ? {
-            ...ssh,
-            host: ssh.host.trim(),
-            username: ssh.username.trim(),
-            keyFile: ssh.keyFile.trim(),
-          }
+        ? { ...ssh, host: ssh.host.trim(), username: ssh.username.trim(), keyFile: ssh.keyFile.trim() }
         : null,
     };
   }
@@ -103,8 +112,7 @@ export default function ConnectionForm({ initial, onSaved, onClose }: Props) {
     if (err) return setMessage({ ok: false, text: err });
     setBusy(true);
     try {
-      const saved = await api.saveConnection(payload());
-      onSaved(saved);
+      onSaved(await api.saveConnection(payload()));
     } catch (e) {
       setMessage({ ok: false, text: errorText(e) });
       setBusy(false);
@@ -112,77 +120,81 @@ export default function ConnectionForm({ initial, onSaved, onClose }: Props) {
   }
 
   return (
-    <div className="modal-overlay" onMouseDown={onClose}>
-      <div className="modal" onMouseDown={(e) => e.stopPropagation()}>
-        <div className="modal-title">{initial ? "接続を編集" : "接続を追加"}</div>
-
-        <label className="form-row">
-          <span>名前</span>
-          <input value={form.name} onChange={(e) => set("name", e.target.value)} />
-        </label>
-        <label className="form-row">
-          <span>環境</span>
-          <select
-            value={form.environment}
-            onChange={(e) => set("environment", e.target.value as EnvironmentTier)}
-          >
-            {(Object.keys(ENV_LABEL) as EnvironmentTier[]).map((env) => (
-              <option key={env} value={env}>
-                {ENV_LABEL[env]}
-              </option>
-            ))}
-          </select>
-        </label>
-        <div className="form-row">
-          <span>{sshOn ? "DB ホスト / ポート" : "ホスト / ポート"}</span>
-          <div className="form-inline">
-            <input value={form.host} onChange={(e) => set("host", e.target.value)} />
-            <input
-              className="port"
-              type="number"
-              value={form.port}
-              onChange={(e) => set("port", Number(e.target.value))}
-            />
-          </div>
+    <div className="modal-overlay" onClick={onClose}>
+      <div className="modal" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-head">
+          <span className="modal-title">{initial ? "接続を編集" : "接続を追加"}</span>
+          <button onClick={onClose} style={{ fontSize: 14, padding: "4px 10px" }}>
+            ✕
+          </button>
         </div>
-        {sshOn && (
-          <div className="form-hint">
-            SSH 経由のときは、SSH サーバーから見た DB の位置を入力します（例: 127.0.0.1）。
-          </div>
-        )}
-        <label className="form-row">
-          <span>ユーザー名</span>
-          <input value={form.username} onChange={(e) => set("username", e.target.value)} />
-        </label>
-        <label className="form-row">
-          <span>パスワード</span>
-          <input
-            type="password"
-            value={form.password}
-            onChange={(e) => set("password", e.target.value)}
-          />
-        </label>
-        <label className="form-row">
-          <span>既定のDB（任意）</span>
-          <input value={form.database ?? ""} onChange={(e) => set("database", e.target.value)} />
-        </label>
-        <label className="form-row check">
-          <span>TLS</span>
-          <input type="checkbox" checked={form.tls} onChange={(e) => set("tls", e.target.checked)} />
-        </label>
 
-        <div className="form-section">
-          <label className="form-row check">
-            <span>SSH トンネル</span>
+        <Section title="基本">
+          <Field label="名前">
+            <input value={form.name} onChange={(e) => set("name", e.target.value)} style={{ width: "100%" }} />
+          </Field>
+          <Field label="環境">
+            <select
+              value={form.environment}
+              onChange={(e) => set("environment", e.target.value as EnvironmentTier)}
+              style={{ width: "100%" }}
+            >
+              {(Object.keys(ENV_LABEL) as EnvironmentTier[]).map((env) => (
+                <option key={env} value={env}>
+                  {ENV_LABEL[env]}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field label={sshOn ? "DB ホスト / ポート（SSH サーバーから見た位置）" : "ホスト / ポート"}>
+            <div className="field-inline">
+              <input value={form.host} onChange={(e) => set("host", e.target.value)} style={{ flex: 1 }} />
+              <input
+                className="port"
+                type="number"
+                value={form.port}
+                onChange={(e) => set("port", Number(e.target.value))}
+              />
+            </div>
+          </Field>
+          <Field label="既定のデータベース（任意）">
+            <input
+              value={form.database ?? ""}
+              onChange={(e) => set("database", e.target.value)}
+              style={{ width: "100%" }}
+            />
+          </Field>
+          <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, color: "var(--text-sub)" }}>
+            <input type="checkbox" checked={form.tls} onChange={(e) => set("tls", e.target.checked)} />
+            TLS を使う
+          </label>
+        </Section>
+
+        <Section title="認証">
+          <Field label="ユーザー名">
+            <input value={form.username} onChange={(e) => set("username", e.target.value)} style={{ width: "100%" }} />
+          </Field>
+          <Field label="パスワード">
+            <input
+              type="password"
+              value={form.password}
+              onChange={(e) => set("password", e.target.value)}
+              style={{ width: "100%" }}
+            />
+          </Field>
+        </Section>
+
+        <Section title="SSH トンネル">
+          <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, color: "var(--text-sub)", marginBottom: 8 }}>
             <input type="checkbox" checked={sshOn} onChange={(e) => setSshOn(e.target.checked)} />
+            SSH トンネル経由で接続する
           </label>
 
           {sshOn && (
             <>
-              <div className="form-row">
-                <span>SSH ホスト / ポート</span>
-                <div className="form-inline">
-                  <input value={ssh.host} onChange={(e) => setSshField("host", e.target.value)} />
+              <Field label="SSH ホスト / ポート">
+                <div className="field-inline">
+                  <input value={ssh.host} onChange={(e) => setSshField("host", e.target.value)} style={{ flex: 1 }} />
                   <input
                     className="port"
                     type="number"
@@ -190,46 +202,43 @@ export default function ConnectionForm({ initial, onSaved, onClose }: Props) {
                     onChange={(e) => setSshField("port", Number(e.target.value))}
                   />
                 </div>
-              </div>
-              <label className="form-row">
-                <span>SSH ユーザー</span>
+              </Field>
+              <Field label="SSH ユーザー">
                 <input
                   value={ssh.username}
                   onChange={(e) => setSshField("username", e.target.value)}
+                  style={{ width: "100%" }}
                 />
-              </label>
-              <label className="form-row">
-                <span>SSH パスワード</span>
+              </Field>
+              <Field label="SSH パスワード">
                 <input
                   type="password"
                   value={ssh.password}
                   onChange={(e) => setSshField("password", e.target.value)}
+                  style={{ width: "100%" }}
                 />
-              </label>
-              <label className="form-row">
-                <span>鍵ファイル（任意）</span>
+              </Field>
+              <Field label="鍵ファイル（任意）">
                 <input
                   placeholder="~/.ssh/id_ed25519"
                   value={ssh.keyFile}
                   onChange={(e) => setSshField("keyFile", e.target.value)}
+                  style={{ width: "100%" }}
                 />
-              </label>
-              <div className="form-row">
-                <span>ホストキー</span>
-                <div className="form-inline">
+              </Field>
+              <Field label="ホストキー">
+                <div className="field-inline">
                   <span className="fingerprint">
                     {ssh.hostKeyFingerprint ?? "未記録（初回接続時に記録されます）"}
                   </span>
                   {ssh.hostKeyFingerprint && (
-                    <button onClick={() => setSshField("hostKeyFingerprint", null)}>
-                      リセット
-                    </button>
+                    <button onClick={() => setSshField("hostKeyFingerprint", null)}>リセット</button>
                   )}
                 </div>
-              </div>
+              </Field>
             </>
           )}
-        </div>
+        </Section>
 
         {message && <div className={message.ok ? "form-ok" : "form-error"}>{message.text}</div>}
 
@@ -238,7 +247,7 @@ export default function ConnectionForm({ initial, onSaved, onClose }: Props) {
             テスト接続
           </button>
           <span className="spacer" />
-          <button className="ghost" onClick={onClose} disabled={busy}>
+          <button onClick={onClose} disabled={busy}>
             キャンセル
           </button>
           <button className="primary" onClick={onSave} disabled={busy}>

@@ -106,6 +106,11 @@ React UI
 
 ### デザイン
 
+**画面構成は okzMongo と双子にそろえる。** 新しい画面や部品は、作る前に okzMongo の同種の画面（`src/App.tsx`・`src/components/*.tsx`）を読み、構成・ボタンの置き場所・見た目を合わせる。違う場合は理由を CLAUDE.md に書く（例：DB の概念の違い）。
+
+- 構成：タイトルバー（現在地・⚙ポリシー・ⓘ About・窓の操作）／サイドバー（接続行と DB・テーブルの入れ子）／メイン（上端 4px の環境色、タブ帯、サブタブ）／下の帯。
+- 掴みしろは `components/TitleBar.tsx` の `ResizeHandles`。外側 5px の余白（`.app-root` の padding）の帯の中に置き、コンテンツとは重ねない（メモリの規則どおり）。okzMongo は重ねる実装のため、ここだけ違う。
+
 Linux デスクトップ（Tauri）の共通ルールに従う。`~/.claude/CLAUDE.md` の「デザインルール: Linux デスクトップアプリ（Tauri）」を参照。
 - Catppuccin Mocha 系のダークテーマ。色は `src/index.css` の `:root` の変数だけを使う。
 - タイトルバーは OS の枠を使わず（`decorations: false`）、自前で作る。掴みしろはアプリ外側 5px の余白に置く（コンテンツと重ねない）。
@@ -122,7 +127,7 @@ Linux デスクトップ（Tauri）の共通ルールに従う。`~/.claude/CLAU
 
 ### バージョニング
 
-`major.minor.patch`。不具合修正・内部整理は patch、小規模な機能追加は minor、大規模な改訂は major。`package.json`・`src-tauri/Cargo.toml`・`src-tauri/tauri.conf.json` の 3 か所を揃えて上げる。現在は `0.5.0`（接続・SSH・ツリー・枠の掴みしろ・テーブルの閲覧・行の追加編集削除まで）。
+`major.minor.patch`。不具合修正・内部整理は patch、小規模な機能追加は minor、大規模な改訂は major。`package.json`・`src-tauri/Cargo.toml`・`src-tauri/tauri.conf.json` の 3 か所を揃えて上げる。現在は `0.6.0`（画面構成を okzMongo と揃えた版。接続・SSH・ツリー・枠・テーブル閲覧・行の追加編集削除・ポリシー設定・About まで）。
 
 ### Git
 

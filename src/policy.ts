@@ -71,11 +71,68 @@ export const DEFAULT_POLICY: PolicyMatrix = {
 
 export const PERMISSION_LEVELS: PermissionLevel[] = ["allow", "warn", "block"];
 
-/** 本番など「書き込みが危険な環境」かどうかの判定に使う */
+/** 環境・操作の権限を返す */
 export function permissionFor(
   policy: PolicyMatrix,
   env: EnvironmentTier,
   op: OperationKey,
 ): PermissionLevel {
   return policy[env][op];
+}
+
+// 表示用のラベルと色（okzMongo と同じ割り当て）
+export const ENV_LABEL: Record<EnvironmentTier, string> = {
+  production: "本番",
+  staging: "検証",
+  development: "開発",
+};
+
+export const ENV_COLOR: Record<EnvironmentTier, string> = {
+  production: "var(--red)",
+  staging: "var(--yellow)",
+  development: "var(--green)",
+};
+
+export const OP_LABEL: Record<OperationKey, string> = {
+  insertRow: "行の追加",
+  updateRow: "行の更新",
+  deleteRow: "行の削除",
+  dropTable: "テーブル削除",
+  truncateTable: "テーブルの TRUNCATE",
+  importTable: "インポート",
+  restoreDatabase: "DB リストア",
+  queryWrite: "クエリでの書き込み",
+  queryDdl: "クエリでの DDL",
+};
+
+export const PERMISSION_LABEL: Record<PermissionLevel, string> = {
+  allow: "許可",
+  warn: "警告",
+  block: "禁止",
+};
+
+// ポリシーは設定画面で変えられる。保存先は localStorage（この PC の中だけ）
+const STORAGE_KEY = "okzrdb-policy";
+
+export function loadPolicy(): PolicyMatrix {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return DEFAULT_POLICY;
+    const parsed = JSON.parse(raw) as Partial<PolicyMatrix>;
+    const merged = {} as PolicyMatrix;
+    for (const env of ENVIRONMENT_TIERS) {
+      merged[env] = { ...DEFAULT_POLICY[env], ...(parsed[env] ?? {}) };
+    }
+    return merged;
+  } catch {
+    return DEFAULT_POLICY;
+  }
+}
+
+export function savePolicy(policy: PolicyMatrix): void {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(policy));
+  } catch {
+    // 保存できなくても、この回のポリシーは有効
+  }
 }

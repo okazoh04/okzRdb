@@ -1,0 +1,94 @@
+import { useState } from "react";
+import {
+  ENVIRONMENT_TIERS,
+  ENV_COLOR,
+  ENV_LABEL,
+  OPERATION_KEYS,
+  OP_LABEL,
+  PERMISSION_LABEL,
+  PERMISSION_LEVELS,
+  loadPolicy,
+  savePolicy,
+} from "../policy";
+import type { OperationKey, PermissionLevel, PolicyMatrix } from "../policy";
+import type { EnvironmentTier } from "../types";
+
+const LEVEL_COLOR: Record<PermissionLevel, string> = {
+  allow: "var(--green)",
+  warn: "var(--yellow)",
+  block: "var(--red)",
+};
+
+// 環境 × 操作の権限を変える画面（okzMongo のポリシー設定と同じ作り）
+export default function PolicySettings({ onClose }: { onClose: () => void }) {
+  const [draft, setDraft] = useState<PolicyMatrix>(() => loadPolicy());
+
+  const setCell = (env: EnvironmentTier, op: OperationKey, level: PermissionLevel) =>
+    setDraft((prev) => ({ ...prev, [env]: { ...prev[env], [op]: level } }));
+
+  const handleSave = () => {
+    savePolicy(draft);
+    onClose();
+  };
+
+  const cell: React.CSSProperties = { padding: "6px 8px", textAlign: "center" };
+
+  return (
+    <div className="modal-overlay" onClick={onClose}>
+      <div className="modal wide" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-head">
+          <span className="modal-title">ポリシー設定</span>
+          <button onClick={onClose} style={{ fontSize: 12, padding: "4px 9px" }}>
+            ✕
+          </button>
+        </div>
+        <div style={{ color: "var(--text-muted)", fontSize: 11, marginBottom: 12 }}>
+          環境ごとに、書き込み操作を「許可」「警告（確認を出す）」「禁止」のどれにするかを決めます。
+        </div>
+
+        <table className="policy-table">
+          <thead>
+            <tr>
+              <th style={{ ...cell, textAlign: "left", color: "var(--text-muted)" }} />
+              {ENVIRONMENT_TIERS.map((env) => (
+                <th key={env} style={{ ...cell, color: ENV_COLOR[env], fontWeight: 700 }}>
+                  {ENV_LABEL[env]}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {OPERATION_KEYS.map((op) => (
+              <tr key={op}>
+                <td style={{ ...cell, textAlign: "left", color: "var(--text)" }}>{OP_LABEL[op]}</td>
+                {ENVIRONMENT_TIERS.map((env) => (
+                  <td key={env} style={cell}>
+                    <select
+                      value={draft[env][op]}
+                      onChange={(e) => setCell(env, op, e.target.value as PermissionLevel)}
+                      style={{ fontSize: 11, padding: "3px 22px 3px 8px", color: LEVEL_COLOR[draft[env][op]], fontWeight: 600 }}
+                    >
+                      {PERMISSION_LEVELS.map((level) => (
+                        <option key={level} value={level}>
+                          {PERMISSION_LABEL[level]}
+                        </option>
+                      ))}
+                    </select>
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+
+        <div className="modal-actions">
+          <span className="spacer" />
+          <button onClick={onClose}>キャンセル</button>
+          <button className="primary" onClick={handleSave}>
+            保存
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
