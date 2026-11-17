@@ -1,0 +1,216 @@
+//! MariaDB 接続と値の変換。Tauri コマンドから呼ばれる純粋な DB 層
+
+use std::time::{Duration, Instant};
+
+use base64::Engine;
+use futures_util::TryStreamExt;
+use serde::{Deserialize, Serialize};
+use sqlx::mysql::{MySqlConnectOptions, MySqlPoolOptions, MySqlSslMode};
+use sqlx::{Column, Either, MySqlConnection, MySqlPool, Row, TypeInfo, ValueRef};
+
+/// 画面に返す行数の上限（超えた分は切り捨て、truncated を立てる）
+pub const MAX_ROWS: usize = 5000;
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionConfig {
+    pub id: String,
+    pub name: String,
+    /// "production" | "staging" | "development"（ポリシーはフロント側で判定）
+    pub environment: String,
+    pub host: String,
+    pub port: u16,
+    pub username: String,
+    pub password: String,
+    pub database: Option<String>,
+    pub tls: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueryResult {
+    pub columns: Vec<String>,
+    pub rows: Vec<Vec<serde_json::Value>>,
+    /// 変更系クエリの影響行数（行を返す文では None）
+    pub affected_rows: Option<u64>,
+    pub elapsed_ms: u128,
+    pub truncated: bool,
+}
+
+fn connect_options(cfg: &ConnectionConfig) -> MySqlConnectOptions {
+    let mut opts = MySqlConnectOptions::new()
+        .host(&cfg.host)
+        .port(cfg.port)
+        .username(&cfg.username)
+        .password(&cfg.password)
+        .ssl_mode(if cfg.tls {
+            MySqlSslMode::Required
+        } else {
+            MySqlSslMode::Disabled
+        });
+    if let Some(db) = cfg.database.as_deref().filter(|d| !d.is_empty()) {
+        opts = opts.database(db);
+    }
+    opts
+}
+
+/// 接続テストとサーバーバージョン取得（プールは作らない）
+pub async fn test_connection(cfg: &ConnectionConfig) -> Result<String, String> {
+    let mut conn = tokio::time::timeout(
+        CONNECT_TIMEOUT,
+        sqlx::Connection::connect_with(&connect_options(cfg)),
+    )
+    .await
+    .map_err(|_| "接続がタイムアウトしました".to_string())?
+    .map_err(|e| e.to_string())?;
+
+    let version: String = sqlx::query_scalar("SELECT VERSION()")
+        .fetch_one(&mut conn)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(version)
+}
+
+/// 接続プールを作る（接続ごとに 1 つ保持する）
+pub async fn open_pool(cfg: &ConnectionConfig) -> Result<MySqlPool, String> {
+    MySqlPoolOptions::new()
+        .max_connections(4)
+        .acquire_timeout(CONNECT_TIMEOUT)
+        .connect_with(connect_options(cfg))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// 識別子（データベース名・テーブル名）をバッククォートで囲む
+pub fn quote_ident(name: &str) -> String {
+    format!("`{}`", name.replace('`', "``"))
+}
+
+pub async fn list_databases(pool: &MySqlPool) -> Result<Vec<String>, String> {
+    sqlx::query_scalar::<_, String>("SHOW DATABASES")
+        .fetch_all(pool)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+pub async fn list_tables(pool: &MySqlPool, database: &str) -> Result<Vec<String>, String> {
+    let sql = format!("SHOW FULL TABLES FROM {}", quote_ident(database));
+    let rows = sqlx::query(&sql)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    // 1 列目がテーブル名、2 列目が種別（BASE TABLE / VIEW）
+    Ok(rows.iter().map(|r| r.get::<String, _>(0)).collect())
+}
+
+/// 指定したデータベースを選択した状態で SQL を実行する。
+/// database が None なら接続の既定 DB のまま実行する
+pub async fn execute(
+    pool: &MySqlPool,
+    database: Option<&str>,
+    sql: &str,
+) -> Result<QueryResult, String> {
+    let mut conn = pool.acquire().await.map_err(|e| e.to_string())?;
+    if let Some(db) = database.filter(|d| !d.is_empty()) {
+        let use_sql = format!("USE {}", quote_ident(db));
+        sqlx::query(&use_sql)
+            .execute(&mut *conn)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    run_on(&mut conn, sql).await
+}
+
+async fn run_on(conn: &mut MySqlConnection, sql: &str) -> Result<QueryResult, String> {
+    let started = Instant::now();
+    let mut columns: Vec<String> = Vec::new();
+    let mut rows: Vec<Vec<serde_json::Value>> = Vec::new();
+    let mut affected: Option<u64> = None;
+    let mut truncated = false;
+
+    let mut stream = sqlx::raw_sql(sql).fetch_many(&mut *conn);
+    while let Some(item) = stream.try_next().await.map_err(|e| e.to_string())? {
+        match item {
+            Either::Left(result) => {
+                // 変更系の文。複数文の場合は最後の影響行数を採る
+                affected = Some(result.rows_affected());
+            }
+            Either::Right(row) => {
+                if columns.is_empty() {
+                    columns = row.columns().iter().map(|c| c.name().to_string()).collect();
+                }
+                affected = None;
+                if rows.len() >= MAX_ROWS {
+                    truncated = true;
+                    continue;
+                }
+                rows.push(
+                    (0..row.len())
+                        .map(|i| decode_cell(&row, i))
+                        .collect(),
+                );
+            }
+        }
+    }
+    drop(stream);
+
+    Ok(QueryResult {
+        columns,
+        rows,
+        affected_rows: affected,
+        elapsed_ms: started.elapsed().as_millis(),
+        truncated,
+    })
+}
+
+/// 1 セルを JSON 値に写す。型名で振り分け、読めない型は文字列 → base64 の順に退避する
+fn decode_cell(row: &sqlx::mysql::MySqlRow, idx: usize) -> serde_json::Value {
+    use serde_json::Value;
+
+    let Ok(raw) = row.try_get_raw(idx) else {
+        return Value::Null;
+    };
+    if raw.is_null() {
+        return Value::Null;
+    }
+    let type_name = raw.type_info().name().to_ascii_uppercase();
+    drop(raw);
+
+    let is_unsigned = type_name.contains("UNSIGNED");
+    let base = type_name.replace(" UNSIGNED", "");
+
+    match base.as_str() {
+        "TINYINT" | "SMALLINT" | "MEDIUMINT" | "INT" | "INTEGER" | "BIGINT" | "YEAR" => {
+            if is_unsigned {
+                if let Ok(v) = row.try_get::<u64, _>(idx) {
+                    return Value::from(v);
+                }
+            } else if let Ok(v) = row.try_get::<i64, _>(idx) {
+                return Value::from(v);
+            }
+        }
+        "FLOAT" | "DOUBLE" => {
+            if let Ok(v) = row.try_get::<f64, _>(idx) {
+                return serde_json::Number::from_f64(v)
+                    .map(Value::Number)
+                    .unwrap_or(Value::Null);
+            }
+        }
+        "BLOB" | "TINYBLOB" | "MEDIUMBLOB" | "LONGBLOB" | "BINARY" | "VARBINARY" | "BIT" => {
+            if let Ok(v) = row.try_get::<Vec<u8>, _>(idx) {
+                return Value::from(base64::engine::general_purpose::STANDARD.encode(v));
+            }
+        }
+        _ => {}
+    }
+
+    // 文字列として読めるものは文字列（DECIMAL・DATETIME・JSON・TEXT など）
+    if let Ok(v) = row.try_get::<String, _>(idx) {
+        return Value::from(v);
+    }
+    if let Ok(v) = row.try_get::<Vec<u8>, _>(idx) {
+        return Value::from(base64::engine::general_purpose::STANDARD.encode(v));
+    }
+    Value::from(format!("<{}>", type_name))
+}

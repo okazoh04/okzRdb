@@ -1,0 +1,141 @@
+# CLAUDE.md
+
+このファイルは、このリポジトリで作業する Claude Code 向けの指針です。
+
+## プロジェクト概要
+
+**okzRdb** — Tauri v2 + React 19 + TypeScript + MariaDB（sqlx）で作る MariaDB GUI クライアント。
+姉妹アプリ okzMongo（`~/git/okzMongo`）と同じコンセプトを、RDB 向けに読み替えて作る。
+
+**設計の軸（okzMongo から引き継ぐ）**
+- **本番 DB を安全に触れること**: 接続先ごとに環境区分（本番 / 検証 / 開発）を持ち、環境 × 操作のポリシーで `許可` / `警告` / `禁止` を決める。
+- **データを制限なく出し入れできること**: テーブル単位・DB 単位の全件インポート／エクスポート（表示のページ送りとは無関係に全行を対象にする）。
+- **クエリパッド**: SQL を直接実行し、結果と影響行数を見る。履歴パネルで実行したクエリを残す（予定）。
+- **SSH トンネル経由の接続**（予定）。
+- **パスワードは暗号化して保存**（予定）。
+
+**MongoDB との概念の読み替え**
+
+| MongoDB | MariaDB |
+|---|---|
+| 接続 / DB / コレクション | 接続 / データベース / テーブル |
+| ドキュメント | 行 |
+| クエリパッド（mongosh 風 JS） | クエリパッド（SQL） |
+| DB ダンプ（ZIP） | DB ダンプ（mysqldump 相当の SQL か、ZIP 化した CSV。未決定） |
+
+## コマンド
+
+```bash
+# 開発サーバー起動（Tauri + Vite 同時起動）
+GDK_BACKEND=x11 cargo tauri dev   # Linux Wayland 環境では必須
+
+# フロントエンドのみ（UI 確認用）
+npm run dev
+
+# 型チェック・ビルド
+npx tsc --noEmit
+cargo check --manifest-path src-tauri/Cargo.toml
+
+# 本番ビルドとインストール
+./build.sh
+./install.sh
+```
+
+> **Wayland の注意**: WebKit2GTK が Wayland で `Error 71 (EPROTO)` を出す既知バグがあるため、`GDK_BACKEND=x11` が必要。
+
+## アーキテクチャ
+
+### データフロー
+
+```
+React UI
+  └─ invoke("コマンド名", { ... })  ─→  Tauri IPC
+       └─ src-tauri/src/commands.rs  ─→  src-tauri/src/db.rs  ─→  MariaDB
+```
+
+フロントからの通信は `@tauri-apps/api/core` の `invoke()` のみ。HTTP / WebSocket は使わない。
+
+### Rust バックエンド（`src-tauri/src/`）
+
+| ファイル | 役割 |
+|---|---|
+| `lib.rs` | `tauri::generate_handler![]` でコマンド登録、`AppState` の登録 |
+| `state.rs` | `AppState`（接続 ID → `MySqlPool` を `tokio::sync::Mutex` で保持） |
+| `commands.rs` | フロントから呼ばれるコマンド。薄く保ち、ロジックは `db.rs` に置く |
+| `db.rs` | 接続（`MySqlConnectOptions`）、接続テスト、一覧取得、SQL 実行、セル値の JSON 化 |
+
+**現在のコマンド**: `test_connection` / `connect` / `disconnect` / `list_databases` / `list_tables` / `execute_query`
+
+**値の変換（`db.rs` の `decode_cell`）**: 型名で振り分けて JSON 値にする。整数は数値、浮動小数は数値、BLOB・BINARY・BIT は base64 文字列、それ以外（DECIMAL・DATETIME・JSON・TEXT など）は文字列。読めない型は `<型名>` と表示する。
+
+**結果の上限**: `MAX_ROWS`（5000 行）で打ち切り、`truncated` を立てる。全件の扱いはインポート／エクスポートの機能で行う。
+
+**接続の作り方**: 接続ごとに 1 つのプール（最大 4 接続）を持つ。`execute` は指定 DB を `USE` してから実行するため、DB を切り替えても接続は増えない。
+
+**識別子のエスケープ**: DB 名・テーブル名は必ず `quote_ident()` でバッククォートで囲む。SQL の文字列連結で値を組み立てない（値はバインドする）。
+
+### React フロントエンド（`src/`）
+
+| ファイル | 役割 |
+|---|---|
+| `types.ts` | `ConnectionConfig`・`EnvironmentTier`・`QueryResult` など。Rust 側の構造体と対応させる |
+| `policy.ts` | 環境別ポリシーの型・初期値（`DEFAULT_POLICY`）・判定関数 `permissionFor` |
+| `App.tsx` | レイアウト（タイトルバー・サイドバー・メイン・ステータスバー）と掴みしろ |
+| `index.css` | 配色（Catppuccin Mocha の CSS 変数）と共通部品 |
+
+**ポリシーの操作キー**: `insertRow` / `updateRow` / `deleteRow` / `dropTable` / `truncateTable` / `importTable` / `restoreDatabase` / `queryWrite` / `queryDdl`。
+`queryDdl` を分けているのは、MariaDB の DDL が暗黙コミットされ、取り消せないため。
+
+**未決定（ポリシーの強制方法）**: 今はフロントエンドだけで判定する（okzMongo と同じ方式）。SQL をクエリパッドから直接実行できるため、バックエンドでも判定して強制するかを決める必要がある。
+
+## 設計ルール
+
+### デザイン
+
+Linux デスクトップ（Tauri）の共通ルールに従う。`~/.claude/CLAUDE.md` の「デザインルール: Linux デスクトップアプリ（Tauri）」を参照。
+- Catppuccin Mocha 系のダークテーマ。色は `src/index.css` の `:root` の変数だけを使う。
+- タイトルバーは OS の枠を使わず（`decorations: false`）、自前で作る。掴みしろはアプリ外側 5px の余白に置く（コンテンツと重ねない）。
+- 外部 UI ライブラリは使わず、CSS Flexbox と CSS 変数で組む。
+
+**アイコン**: 紫の背景に濃色パネル、モチーフは表（2 列 × 3 行）、アクセントは朱（`#fab387`）。元データは `src-tauri/icons/source.svg`。一式は `npx tauri icon src-tauri/icons/source.svg -o <一時フォルダ>` で作り、`src-tauri/icons/` 直下にもともとあるファイルだけを上書きする。
+
+### 命名
+
+`~/.claude/CLAUDE.md` の「ネーミング規則（okz シリーズ共通）」に従う。
+- 表示名は `okzRdb`（画面・`productName`・`.desktop` の Name）。
+- 小文字が必要な箇所は `okzrdb`（npm パッケージ名・Cargo パッケージ名・実行ファイル名・`.desktop` ファイル名・アイコン名）。
+- Tauri identifier は `info.okazoh.okzrdb`。identifier はデータ保存場所を決めるので、変えるときはデータの移動が必要。
+
+### バージョニング
+
+`major.minor.patch`。不具合修正・内部整理は patch、小規模な機能追加は minor、大規模な改訂は major。`package.json`・`src-tauri/Cargo.toml`・`src-tauri/tauri.conf.json` の 3 か所を揃えて上げる。現在は `0.1.0`（骨組みのみ）。
+
+### Git
+
+小さな変更（不具合修正・小規模な機能改善・ドキュメント更新）は作業ブランチを切らず、`master` に直接コミットして push する。大きめの変更で別ブランチが必要になったら、先にユーザーに確認する。
+
+## 開発の進め方
+
+- **全体の骨子を先に固め、影響の大きい共通部分から実装する。** 個別の機能から手を付けない。
+- 着手前に `git log` で同じ領域の既存の作業を確認し、重複させない。
+- 小さな修正を積み重ねて大きな機能を作らない。後で枠組みを入れると手戻りが増える。
+
+## 現状と次の作業
+
+**済んでいること**
+- Tauri / React / TypeScript の土台、ビルド・インストールスクリプト
+- MariaDB 接続（sqlx）、一覧取得、SQL 実行、セル値の JSON 化
+- 環境別ポリシーの型と初期値
+- 4 段のレイアウトと掴みしろ、配色
+
+**まだのこと（優先順）**
+1. 接続フォーム・接続一覧の保存（パスワードの暗号化を含む）
+2. サイドバーのツリー（接続 → DB → テーブル）
+3. ポリシーの適用（UI の確認ダイアログと、必要ならバックエンドでの強制）
+4. テーブルのデータ一覧（ページ送り）と行の追加・編集・削除
+5. クエリパッドと結果表示、履歴パネル
+6. インポート／エクスポート（全件）、DB ダンプ・リストア
+7. SSH トンネル
+8. 多言語対応（今は日本語のみ）
+
+**未確認**: 実際の MariaDB への接続・クエリ実行は、まだ動作確認していない（この環境に MariaDB がない）。`cargo check` と `tsc` は通している。

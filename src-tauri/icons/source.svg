@@ -1,0 +1,19 @@
+<svg width="1024" height="1024" viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg">
+  <!-- okz シリーズ（Linux）共通: 紫単色背景 + 濃色パネル。座標は 32 の倍数に揃える -->
+  <rect x="0" y="0" width="1024" height="1024" rx="224" fill="#cba6f7"/>
+  <rect x="160" y="224" width="704" height="576" rx="64" fill="#1e1e2e"/>
+  <!-- テーブル（2 列 × 3 行。セル同士の隙間は 32） -->
+  <g fill="#cdd6f4">
+    <!-- ヘッダー行 -->
+    <rect x="256" y="320" width="240" height="96" rx="16"/>
+    <rect x="528" y="320" width="240" height="96" rx="16"/>
+    <!-- 1 行目（右のセルだけ強調） -->
+    <rect x="256" y="448" width="240" height="96" rx="16"/>
+  </g>
+  <rect x="528" y="448" width="240" height="96" rx="16" fill="#fab387"/>
+  <!-- 2 行目 -->
+  <g fill="#cdd6f4">
+    <rect x="256" y="576" width="240" height="96" rx="16"/>
+    <rect x="528" y="576" width="240" height="96" rx="16"/>
+  </g>
+</svg>
