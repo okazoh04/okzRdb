@@ -74,7 +74,7 @@ pub async fn test_connection(cfg: &ConnectionConfig, host: &str, port: u16) -> R
         sqlx::Connection::connect_with(&connect_options(cfg, host, port)),
     )
     .await
-    .map_err(|_| "接続がタイムアウトしました".to_string())?
+    .map_err(|_| crate::errcode::coded("dbTimeout", &[]))?
     .map_err(|e| e.to_string())?;
 
     let version: String = sqlx::query_scalar("SELECT VERSION()")
@@ -343,7 +343,7 @@ pub async fn insert_row(
     values: &BTreeMap<String, Option<String>>,
 ) -> Result<u64, String> {
     if values.is_empty() {
-        return Err("値を 1 つ以上入力してください".to_string());
+        return Err(crate::errcode::coded("valuesRequired", &[]));
     }
     let cols = values.keys().map(|c| quote_ident(c)).collect::<Vec<_>>().join(", ");
     let marks = vec!["?"; values.len()].join(", ");
@@ -365,7 +365,7 @@ pub async fn update_row(
     values: &BTreeMap<String, Option<String>>,
 ) -> Result<u64, String> {
     if key.is_empty() {
-        return Err("主キーが指定されていません".to_string());
+        return Err(crate::errcode::coded("pkRequired", &[]));
     }
     if values.is_empty() {
         return Ok(0);
@@ -396,7 +396,7 @@ pub async fn delete_row(
     key: &BTreeMap<String, Option<String>>,
 ) -> Result<u64, String> {
     if key.is_empty() {
-        return Err("主キーが指定されていません".to_string());
+        return Err(crate::errcode::coded("pkRequired", &[]));
     }
     let (wh, key_vals) = where_clause(key);
     let sql = format!("DELETE FROM {} WHERE {wh}", target_of(database, table));

@@ -1,5 +1,6 @@
 import type { EnvironmentTier } from "../types";
-import { ENV_COLOR, ENV_LABEL } from "../policy";
+import { ENV_COLOR, envLabel } from "../policy";
+import { useI18n } from "../i18n";
 
 type Props = {
   title: string;
@@ -12,6 +13,7 @@ type Props = {
 
 // 警告の操作を実行する前の確認。環境の色を見出しに出し、本番かどうかが一目で分かるようにする
 export default function ConfirmDialog({ title, message, environment, danger, onConfirm, onCancel }: Props) {
+  const { t } = useI18n();
   return (
     <div className="modal-overlay" onClick={onCancel}>
       <div className="modal narrow" onClick={(e) => e.stopPropagation()}>
@@ -27,15 +29,15 @@ export default function ConfirmDialog({ title, message, environment, danger, onC
               border: `1px solid ${ENV_COLOR[environment]}`,
             }}
           >
-            {ENV_LABEL[environment]}
+            {envLabel(environment)}
           </span>
         </div>
         <p className="confirm-message">{message}</p>
         <div className="modal-actions">
           <span className="spacer" />
-          <button onClick={onCancel}>キャンセル</button>
+          <button onClick={onCancel}>{t.common.cancel}</button>
           <button className={danger ? "danger" : "primary"} onClick={onConfirm}>
-            実行
+            {t.common.run}
           </button>
         </div>
       </div>

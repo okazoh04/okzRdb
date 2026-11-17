@@ -1,6 +1,7 @@
 mod commands;
 mod crypto;
 mod db;
+mod errcode;
 mod objects;
 mod policy;
 mod ssh;

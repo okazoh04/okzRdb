@@ -24,14 +24,10 @@ async fn enforce(state: &AppState, connection_id: &str, op: Op) -> Result<(), St
         .iter()
         .find(|c| c.id == connection_id)
         .map(|c| c.environment.clone())
-        .ok_or_else(|| format!("接続 {connection_id} が見つかりません"))?;
+        .ok_or_else(|| crate::errcode::coded("connectionNotFound", &[&connection_id]))?;
     let level = state.policy.lock().await.level(&environment, op);
     if level == Level::Block {
-        return Err(format!(
-            "{}環境では「{}」は禁止されています",
-            policy::env_label(&environment),
-            op.label()
-        ));
+        return Err(crate::errcode::coded("policyBlocked", &[&environment, op.key()]));
     }
     Ok(())
 }
@@ -50,7 +46,7 @@ pub async fn set_policy(state: State<'_, AppState>, policy: Policy) -> Result<()
 }
 
 fn not_connected(id: &str) -> String {
-    format!("接続 {id} は開かれていません")
+    crate::errcode::coded("notConnected", &[id])
 }
 
 #[tauri::command]
@@ -111,7 +107,7 @@ pub async fn connect(state: State<'_, AppState>, connection_id: String) -> Resul
         .iter()
         .find(|c| c.id == connection_id)
         .cloned()
-        .ok_or_else(|| format!("接続 {connection_id} が見つかりません"))?;
+        .ok_or_else(|| crate::errcode::coded("connectionNotFound", &[&connection_id]))?;
 
     let (host, port, tunnel) = ssh::open_route(&config).await?;
     let pool = db::open_pool(&config, &host, port).await?;
@@ -217,7 +213,7 @@ pub async fn delete_row(
     let pool = get_pool(&state, &connection_id).await?;
     let n = db::delete_row(&pool, &database, &table, &key).await?;
     if n == 0 {
-        return Err("対象の行が見つかりませんでした（既に削除された可能性があります）".to_string());
+        return Err(crate::errcode::coded("rowNotFound", &[]));
     }
     Ok(n)
 }

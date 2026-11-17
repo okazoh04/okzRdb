@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { api, errorText } from "../api";
-import { ENV_LABEL, OP_LABEL, policyLevel } from "../policy";
+import { envLabel, opLabel, policyLevel } from "../policy";
+import { useI18n } from "../i18n";
 import type { OperationKey } from "../policy";
 import type { EnvironmentTier, TablePage } from "../types";
 import { collectChanges, initFields, isTruncated } from "../lib/rowDraft";
@@ -34,6 +35,7 @@ type Pending = {
 // 書き込みは環境のポリシーで判定する：許可は即実行、警告は確認を出す、禁止は実行しない。
 // 親は接続・DB・テーブルごとに key を付けるため、テーブルを変えるとページは先頭に戻る
 export default function TableView({ connectionId, environment, database, table }: Props) {
+  const { t, tpl } = useI18n();
   const [offset, setOffset] = useState(0);
   const [page, setPage] = useState<TablePage | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -73,7 +75,7 @@ export default function TableView({ connectionId, environment, database, table }
   function allowed(op: OperationKey): boolean {
     const level = policyLevel(environment, op);
     if (level === "block") {
-      setNotice({ ok: false, text: `${ENV_LABEL[environment]}環境では「${OP_LABEL[op]}」は禁止されています` });
+      setNotice({ ok: false, text: tpl(t.policy.blocked, { env: envLabel(environment), op: opLabel(op) }) });
       return false;
     }
     return true;
@@ -137,11 +139,11 @@ export default function TableView({ connectionId, environment, database, table }
     if (editing.kind === "insert") {
       const values = collectChanges("insert", cols, page.primaryKey, editing.fields, null);
       if (Object.keys(values).length === 0) {
-        setNotice({ ok: false, text: "入力された列がありません" });
+        setNotice({ ok: false, text: t.errors.noInputColumns });
         return;
       }
-      guarded("insertRow", `${database}.${table} に行を追加します。`, () =>
-        write("行を追加しました", () => api.insertRow(connectionId, database, table, values)),
+      guarded("insertRow", tpl(t.table.insertConfirm, { db: database, table }), () =>
+        write(t.table.insertDone, () => api.insertRow(connectionId, database, table, values)),
       );
       return;
     }
@@ -151,8 +153,8 @@ export default function TableView({ connectionId, environment, database, table }
       return;
     }
     const key = keyOf(editing.row);
-    guarded("updateRow", `${database}.${table} の行を更新します。`, () =>
-      write("行を更新しました", () => api.updateRow(connectionId, database, table, key, values)),
+    guarded("updateRow", tpl(t.table.updateConfirm, { db: database, table }), () =>
+      write(t.table.updateDone, () => api.updateRow(connectionId, database, table, key, values)),
     );
   }
 
@@ -163,8 +165,8 @@ export default function TableView({ connectionId, environment, database, table }
       .join(", ");
     guarded(
       "deleteRow",
-      `${database}.${table} の行（${keyText}）を削除します。元に戻せません。`,
-      () => write("行を削除しました", () => api.deleteRow(connectionId, database, table, key)),
+      tpl(t.table.deleteConfirm, { db: database, table, key: keyText }),
+      () => write(t.table.deleteDone, () => api.deleteRow(connectionId, database, table, key)),
       true,
     );
   }
@@ -176,11 +178,11 @@ export default function TableView({ connectionId, environment, database, table }
       filters: [{ name: "NDJSON", extensions: ["ndjson"] }],
     });
     if (!path) return;
-    setBusyText("エクスポート中…");
+    setBusyText(t.table.exporting);
     setNotice(null);
     try {
       const r = await api.exportTable(connectionId, database, table, path);
-      setNotice({ ok: true, text: `エクスポート完了: ${r.rows} 行` });
+      setNotice({ ok: true, text: tpl(t.table.exportDone, { rows: r.rows }) });
     } catch (e) {
       setNotice({ ok: false, text: errorText(e) });
     } finally {
@@ -192,18 +194,18 @@ export default function TableView({ connectionId, environment, database, table }
   function importTable() {
     guarded(
       "importTable",
-      `${database}.${table} に NDJSON の行を追加します。既存の行は残ります。`,
+      tpl(t.table.importConfirm, { db: database, table }),
       async () => {
         const picked = await open({
           multiple: false,
           filters: [{ name: "NDJSON", extensions: ["ndjson", "jsonl"] }],
         });
         if (typeof picked !== "string") return;
-        setBusyText("インポート中…");
+        setBusyText(t.table.importing);
         setNotice(null);
         try {
           const r = await api.importTable(connectionId, database, table, picked);
-          setNotice({ ok: true, text: `インポート完了: ${r.rows} 行` });
+          setNotice({ ok: true, text: tpl(t.table.importDone, { rows: r.rows }) });
           setReloadKey((k) => k + 1);
         } catch (e) {
           setNotice({ ok: false, text: errorText(e) });
@@ -227,8 +229,8 @@ export default function TableView({ connectionId, environment, database, table }
           autoFocus={i === 0}
           value={f.isNull ? "" : f.value}
           disabled={f.isNull || locked}
-          placeholder={f.isNull ? "NULL" : isUpdate ? "" : "（未入力なら既定値）"}
-          title={locked ? (isTruncated(original) ? "長い値のため、ここでは編集できません" : "主キーは編集できません") : undefined}
+          placeholder={f.isNull ? t.table.nullLabel : isUpdate ? "" : t.table.defaultHint}
+          title={locked ? (isTruncated(original) ? t.table.lockedLong : t.table.lockedKey) : undefined}
           onChange={(e) => setField(i, { value: e.target.value, isNull: false })}
           onKeyDown={(e) => {
             if (e.key === "Enter") saveEditing();
@@ -236,7 +238,7 @@ export default function TableView({ connectionId, environment, database, table }
           }}
           style={{ width: "100%", minWidth: 80 }}
         />
-        <label title="NULL にする" style={{ display: "flex", alignItems: "center", gap: 2, flex: "none", fontSize: 10, color: "var(--text-muted)" }}>
+        <label title={t.table.nullTitle} style={{ display: "flex", alignItems: "center", gap: 2, flex: "none", fontSize: 10, color: "var(--text-muted)" }}>
           <input
             type="checkbox"
             checked={f.isNull}
@@ -253,10 +255,10 @@ export default function TableView({ connectionId, environment, database, table }
   // 編集中の行の操作（保存・取り消し）
   const editActions = (
     <>
-      <button className="row-btn" title="保存（Enter）" onClick={saveEditing} style={{ color: "var(--green)" }}>
+      <button className="row-btn" title={t.table.saveTitle} onClick={saveEditing} style={{ color: "var(--green)" }}>
         ✔
       </button>
-      <button className="row-btn" title="取り消し（Esc）" onClick={() => setEditing(null)}>
+      <button className="row-btn" title={t.table.cancelTitle} onClick={() => setEditing(null)}>
         ✕
       </button>
     </>
@@ -268,40 +270,40 @@ export default function TableView({ connectionId, environment, database, table }
         <span className="tv-title">
           {database}.{table}
         </span>
-        <span className={`env-badge ${environment}`}>{ENV_LABEL[environment]}</span>
+        <span className={`env-badge ${environment}`}>{envLabel(environment)}</span>
         <span className="tv-count">
-          {page ? `全 ${total} 件（${shownFrom}〜${shownTo} 件目）` : ""}
-          {loading && <span className="tv-loading"> 読み込み中…</span>}
+          {page ? tpl(t.table.rowsRange, { total, from: shownFrom, to: shownTo }) : ""}
+          {loading && <span className="tv-loading"> {t.common.loading}</span>}
           {busyText && <span className="tv-loading"> {busyText}</span>}
         </span>
         <span className="spacer" />
         <button className="primary" onClick={startInsert} disabled={!page || editing !== null}>
-          ＋ 行を追加
+          {t.table.addRow}
         </button>
         <button onClick={() => void exportTable()} disabled={!page || busyText !== null}>
-          ⬇ エクスポート
+          {t.table.export}
         </button>
         <button onClick={importTable} disabled={!page || busyText !== null}>
-          ⬆ インポート
+          {t.table.import}
         </button>
         <button onClick={() => setReloadKey((k) => k + 1)} disabled={loading}>
-          再読込
+          {t.common.reload}
         </button>
         <button onClick={() => setOffset((o) => Math.max(0, o - PAGE_SIZE))} disabled={loading || offset === 0}>
-          ◀ 前へ
+          {t.table.prev}
         </button>
         <button
           onClick={() => setOffset((o) => o + PAGE_SIZE)}
           disabled={loading || !page || offset + PAGE_SIZE >= total}
         >
-          次へ ▶
+          {t.table.next}
         </button>
       </div>
 
       {error && <div className="tv-error">{error}</div>}
       {notice && <div className={notice.ok ? "tv-ok" : "tv-error"}>{notice.text}</div>}
       {page && !hasKey && (
-        <div className="tv-hint">このテーブルには主キーがないため、行の編集と削除はできません。</div>
+        <div className="tv-hint">{t.table.noKeyHint}</div>
       )}
 
       {page && (
@@ -330,7 +332,7 @@ export default function TableView({ connectionId, environment, database, table }
               {page.rows.length === 0 && editing?.kind !== "insert" && (
                 <tr>
                   <td className="grid-empty" colSpan={page.columns.length + 1}>
-                    データがありません
+                    {t.table.noRows}
                   </td>
                 </tr>
               )}
@@ -350,7 +352,7 @@ export default function TableView({ connectionId, environment, database, table }
                     <td className="act-col">
                       <button
                         className="row-btn"
-                        title={hasKey ? "この行を編集" : "主キーがないため編集できません"}
+                        title={hasKey ? t.table.editRowTitle : t.table.noKeyEditTitle}
                         disabled={!hasKey || editing !== null}
                         onClick={() => startUpdate(i, row)}
                       >
@@ -358,7 +360,7 @@ export default function TableView({ connectionId, environment, database, table }
                       </button>
                       <button
                         className="row-btn danger"
-                        title={hasKey ? "この行を削除" : "主キーがないため削除できません"}
+                        title={hasKey ? t.table.deleteRowTitle : t.table.noKeyDeleteTitle}
                         disabled={!hasKey || editing !== null}
                         onClick={() => askDelete(row)}
                       >
@@ -386,7 +388,7 @@ export default function TableView({ connectionId, environment, database, table }
 
       {pending && (
         <ConfirmDialog
-          title={OP_LABEL[pending.op]}
+          title={opLabel(pending.op)}
           message={pending.message}
           environment={environment}
           danger={pending.danger}

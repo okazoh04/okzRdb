@@ -21,9 +21,7 @@ use crate::db::ConnectionConfig;
 
 const STEP_TIMEOUT: Duration = Duration::from_secs(10);
 
-pub const HOST_KEY_CHANGED: &str = "SSH サーバーのホストキーが記録済みのものと一致しません。\
-接続先が変わったか、中間者攻撃の可能性があります。\
-内容を確認してから、接続設定の「ホストキーをリセット」を押してください";
+pub const HOST_KEY_CHANGED: &str = "@@hostKeyChanged";
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -94,12 +92,12 @@ async fn start(ssh: &SshConfig, remote_host: &str, remote_port: u16) -> Result<T
 
     let tcp = timeout(STEP_TIMEOUT, TcpStream::connect((ssh.host.as_str(), ssh.port)))
         .await
-        .map_err(|_| "SSH サーバーへの接続がタイムアウトしました".to_string())?
-        .map_err(|e| format!("SSH サーバーに接続できません: {e}"))?;
+        .map_err(|_| crate::errcode::coded("sshTimeout", &[]))?
+        .map_err(|e| crate::errcode::coded("sshConnectFailed", &[&e.to_string()]))?;
 
     let config = Arc::new(client::Config::default());
     let mut handle = match timeout(STEP_TIMEOUT, client::connect_stream(config, tcp, check)).await {
-        Err(_) => return Err("SSH ハンドシェイクがタイムアウトしました".to_string()),
+        Err(_) => return Err(crate::errcode::coded("sshHandshakeTimeout", &[])),
         Ok(Err(e)) => {
             let seen = observed.lock().unwrap().clone();
             if let (Some(expected), Some(seen)) = (&ssh.host_key_fingerprint, seen) {
@@ -107,7 +105,7 @@ async fn start(ssh: &SshConfig, remote_host: &str, remote_port: u16) -> Result<T
                     return Err(HOST_KEY_CHANGED.to_string());
                 }
             }
-            return Err(format!("SSH ハンドシェイク: {e}"));
+            return Err(crate::errcode::coded("sshHandshake", &[&e.to_string()]));
         }
         Ok(Ok(h)) => h,
     };
@@ -115,33 +113,33 @@ async fn start(ssh: &SshConfig, remote_host: &str, remote_port: u16) -> Result<T
     let authenticated = if !ssh.key_file.trim().is_empty() {
         let path = expand_tilde(ssh.key_file.trim());
         let key = russh_keys::load_secret_key(&path, None)
-            .map_err(|e| format!("鍵ファイルを読み込めません（{}）: {e}", path.display()))?;
+            .map_err(|e| crate::errcode::coded("keyLoadFailed", &[&path.display().to_string(), &e.to_string()]))?;
         timeout(
             STEP_TIMEOUT,
             handle.authenticate_publickey(ssh.username.clone(), Arc::new(key)),
         )
         .await
-        .map_err(|_| "公開鍵認証の応答がタイムアウトしました".to_string())?
-        .map_err(|e| format!("公開鍵認証: {e}"))?
+        .map_err(|_| crate::errcode::coded("pubkeyTimeout", &[]))?
+        .map_err(|e| crate::errcode::coded("pubkeyFailed", &[&e.to_string()]))?
     } else if !ssh.password.is_empty() {
         timeout(
             STEP_TIMEOUT,
             handle.authenticate_password(ssh.username.clone(), ssh.password.clone()),
         )
         .await
-        .map_err(|_| "パスワード認証の応答がタイムアウトしました".to_string())?
-        .map_err(|e| format!("パスワード認証: {e}"))?
+        .map_err(|_| crate::errcode::coded("passwordTimeout", &[]))?
+        .map_err(|e| crate::errcode::coded("passwordFailed", &[&e.to_string()]))?
     } else {
-        return Err("SSH のパスワードまたは鍵ファイルを指定してください".to_string());
+        return Err(crate::errcode::coded("sshNeedAuth", &[]));
     };
 
     if !authenticated {
-        return Err("SSH の認証に失敗しました。ユーザー名・パスワード・鍵を確認してください".to_string());
+        return Err(crate::errcode::coded("sshAuthFailed", &[]));
     }
 
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
-        .map_err(|e| format!("ローカルポートを確保できません: {e}"))?;
+        .map_err(|e| crate::errcode::coded("localPort", &[&e.to_string()]))?;
     let local_port = listener
         .local_addr()
         .map_err(|e| e.to_string())?

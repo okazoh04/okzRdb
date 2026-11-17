@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { api, errorText } from "../api";
-import { ENV_LABEL, OP_LABEL, policyLevel } from "../policy";
+import { envLabel, opLabel, policyLevel } from "../policy";
+import { useI18n } from "../i18n";
 import type { OperationKey } from "../policy";
 import { sqlOperation } from "../lib/sqlOperation";
 import type { EnvironmentTier, QueryResult } from "../types";
@@ -25,6 +26,7 @@ type Shown =
 
 // SQL の入力欄と結果（okzMongo のクエリパッドと同じ並び：入力・実行・結果）
 export default function QueryPad({ connectionId, database, environment, initialQuery, onLog }: Props) {
+  const { t, tpl } = useI18n();
   const [query, setQuery] = useState(initialQuery);
   const [shown, setShown] = useState<Shown>(null);
   const [error, setError] = useState<string | null>(null);
@@ -44,10 +46,10 @@ export default function QueryPad({ connectionId, database, environment, initialQ
       const ms = result.elapsedMs;
       if (result.columns.length > 0) {
         setShown({ kind: "rows", result });
-        onLog(logEntry(sql, ms, true, `${result.rows.length} 行`));
+        onLog(logEntry(sql, ms, true, tpl(t.query.rowCount, { n: result.rows.length })));
       } else {
         const n = result.affectedRows ?? 0;
-        const text = `完了: ${n} 行に影響しました`;
+        const text = tpl(t.query.affected, { n });
         setShown({ kind: "message", ok: true, text });
         onLog(logEntry(sql, ms, true, text));
       }
@@ -66,7 +68,7 @@ export default function QueryPad({ connectionId, database, environment, initialQ
       connectionId,
       database,
       // 履歴には先頭だけを残す（大きな INSERT を貼り付けても、履歴がメモリを食わないように）
-      query: sql.length > LOG_QUERY_CHARS ? `${sql.slice(0, LOG_QUERY_CHARS)}…（全 ${sql.length} 文字）` : sql,
+      query: sql.length > LOG_QUERY_CHARS ? `${sql.slice(0, LOG_QUERY_CHARS)}${tpl(t.query.logTruncated, { n: sql.length })}` : sql,
       durationMs: ms,
       ok,
       detail,
@@ -84,7 +86,7 @@ export default function QueryPad({ connectionId, database, environment, initialQ
     }
     const level = policyLevel(environment, op);
     if (level === "block") {
-      setError(`${ENV_LABEL[environment]}環境では「${OP_LABEL[op]}」は禁止されています`);
+      setError(tpl(t.policy.blocked, { env: envLabel(environment), op: opLabel(op) }));
       return;
     }
     if (level === "warn") {
@@ -118,7 +120,7 @@ export default function QueryPad({ connectionId, database, environment, initialQ
               run();
             }
           }}
-          placeholder={"SELECT * FROM テーブル名 LIMIT 100;\nUPDATE テーブル名 SET 列 = 値 WHERE 条件;"}
+          placeholder={t.query.placeholder}
           rows={5}
           style={{
             width: "100%",
@@ -135,7 +137,7 @@ export default function QueryPad({ connectionId, database, environment, initialQ
         />
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
           <button className="primary" onClick={run} disabled={loading}>
-            {loading ? "…" : "実行"}
+            {loading ? "…" : t.common.run}
           </button>
           <button
             onClick={() => {
@@ -144,9 +146,9 @@ export default function QueryPad({ connectionId, database, environment, initialQ
               setError(null);
             }}
           >
-            消去
+            {t.common.clear}
           </button>
-          <span style={{ fontSize: 10, color: "var(--text-muted)" }}>Ctrl+Enter 実行</span>
+          <span style={{ fontSize: 10, color: "var(--text-muted)" }}>{t.query.ctrlEnter}</span>
         </div>
       </div>
 
@@ -192,15 +194,15 @@ export default function QueryPad({ connectionId, database, environment, initialQ
                 color: "var(--text-sub)",
               }}
             >
-              {shown.result.rows.length} 行
+              {tpl(t.query.rowCount, { n: shown.result.rows.length })}
               {shown.result.truncated && (
                 <span style={{ marginLeft: 8, color: "var(--yellow)" }}>
-                  上限（5000 行）で打ち切りました
+                  {tpl(t.query.truncated, { max: 5000 })}
                 </span>
               )}
             </div>
             {shown.result.rows.length === 0 ? (
-              <div style={{ padding: 24, textAlign: "center", color: "var(--text-muted)" }}>該当する行はありません</div>
+              <div style={{ padding: 24, textAlign: "center", color: "var(--text-muted)" }}>{t.query.noRows}</div>
             ) : (
               <div className="grid-wrap">
                 <table className="grid">
@@ -237,8 +239,8 @@ export default function QueryPad({ connectionId, database, environment, initialQ
 
       {pending && (
         <ConfirmDialog
-          title={OP_LABEL[pending.op]}
-          message={`${database} に対して ${OP_LABEL[pending.op]} を実行します。よろしいですか？`}
+          title={opLabel(pending.op)}
+          message={tpl(t.query.confirm, { db: database, op: opLabel(pending.op) })}
           environment={environment}
           danger={pending.op === "queryDdl"}
           onCancel={() => setPending(null)}

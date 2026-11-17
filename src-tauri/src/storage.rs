@@ -21,7 +21,7 @@ pub fn load(dir: &Path, key: &Key256) -> Result<Vec<ConnectionConfig>, String> {
     }
     let text = fs::read_to_string(&path).map_err(|e| e.to_string())?;
     let mut list: Vec<ConnectionConfig> =
-        serde_json::from_str(&text).map_err(|e| format!("connections.json の読み込みに失敗: {e}"))?;
+        serde_json::from_str(&text).map_err(|e| crate::errcode::coded("storageLoad", &[&e.to_string()]))?;
     for c in &mut list {
         c.password = decrypt_or_empty(key, &c.name, &c.password);
         if let Some(ssh) = c.ssh.as_mut() {

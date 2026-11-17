@@ -2,14 +2,15 @@ import { useState } from "react";
 import {
   ENVIRONMENT_TIERS,
   ENV_COLOR,
-  ENV_LABEL,
   OPERATION_KEYS,
-  OP_LABEL,
-  PERMISSION_LABEL,
   PERMISSION_LEVELS,
   currentPolicy,
+  envLabel,
+  opLabel,
+  permLabel,
   savePolicy,
 } from "../policy";
+import { useI18n } from "../i18n";
 import type { OperationKey, PermissionLevel, PolicyMatrix } from "../policy";
 import type { EnvironmentTier } from "../types";
 
@@ -21,6 +22,7 @@ const LEVEL_COLOR: Record<PermissionLevel, string> = {
 
 // 環境 × 操作の権限を変える画面（okzMongo のポリシー設定と同じ作り）
 export default function PolicySettings({ onClose }: { onClose: () => void }) {
+  const { t } = useI18n();
   const [draft, setDraft] = useState<PolicyMatrix>(() => currentPolicy());
   const [error, setError] = useState<string | null>(null);
 
@@ -43,13 +45,13 @@ export default function PolicySettings({ onClose }: { onClose: () => void }) {
     <div className="modal-overlay" onClick={onClose}>
       <div className="modal wide" onClick={(e) => e.stopPropagation()}>
         <div className="modal-head">
-          <span className="modal-title">ポリシー設定</span>
+          <span className="modal-title">{t.policy.title}</span>
           <button onClick={onClose} style={{ fontSize: 12, padding: "4px 9px" }}>
             ✕
           </button>
         </div>
         <div style={{ color: "var(--text-muted)", fontSize: 11, marginBottom: 12 }}>
-          環境ごとに、書き込み操作を「許可」「警告（確認を出す）」「禁止」のどれにするかを決めます。
+          {t.policy.hint}
         </div>
 
         <table className="policy-table">
@@ -58,7 +60,7 @@ export default function PolicySettings({ onClose }: { onClose: () => void }) {
               <th style={{ ...cell, textAlign: "left", color: "var(--text-muted)" }} />
               {ENVIRONMENT_TIERS.map((env) => (
                 <th key={env} style={{ ...cell, color: ENV_COLOR[env], fontWeight: 700 }}>
-                  {ENV_LABEL[env]}
+                  {envLabel(env)}
                 </th>
               ))}
             </tr>
@@ -66,7 +68,7 @@ export default function PolicySettings({ onClose }: { onClose: () => void }) {
           <tbody>
             {OPERATION_KEYS.map((op) => (
               <tr key={op}>
-                <td style={{ ...cell, textAlign: "left", color: "var(--text)" }}>{OP_LABEL[op]}</td>
+                <td style={{ ...cell, textAlign: "left", color: "var(--text)" }}>{opLabel(op)}</td>
                 {ENVIRONMENT_TIERS.map((env) => (
                   <td key={env} style={cell}>
                     <select
@@ -76,7 +78,7 @@ export default function PolicySettings({ onClose }: { onClose: () => void }) {
                     >
                       {PERMISSION_LEVELS.map((level) => (
                         <option key={level} value={level}>
-                          {PERMISSION_LABEL[level]}
+                          {permLabel(level)}
                         </option>
                       ))}
                     </select>
@@ -90,9 +92,9 @@ export default function PolicySettings({ onClose }: { onClose: () => void }) {
         {error && <div className="form-error">{error}</div>}
         <div className="modal-actions">
           <span className="spacer" />
-          <button onClick={onClose}>キャンセル</button>
+          <button onClick={onClose}>{t.common.cancel}</button>
           <button className="primary" onClick={handleSave}>
-            保存
+            {t.common.save}
           </button>
         </div>
       </div>

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { EDGE } from "./TitleBar";
+import { useI18n } from "../i18n";
 
 // 実行したクエリの履歴 1 件
 export interface QueryLogEntry {
@@ -27,6 +28,7 @@ function formatTime(ts: number): string {
 
 // okzMongo のクエリ履歴パネルと同じ作り（時刻・結果・所要時間・接続/DB・クエリ。クリックで展開）
 export default function QueryLogPanel({ entries, connectionName, onClear, onClose }: Props) {
+  const { t } = useI18n();
   const [expanded, setExpanded] = useState<number | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const stickToBottom = useRef(true);
@@ -65,11 +67,11 @@ export default function QueryLogPanel({ entries, connectionName, onClear, onClos
           flexShrink: 0,
         }}
       >
-        <span style={{ fontWeight: 600 }}>クエリ履歴</span>
+        <span style={{ fontWeight: 600 }}>{t.query.logTitle}</span>
         <span style={{ color: "var(--text-muted)" }}>{entries.length}</span>
         <span style={{ flex: 1 }} />
         <button onClick={onClear} style={{ fontSize: 11, padding: "1px 8px" }}>
-          消去
+          {t.common.clear}
         </button>
         <button onClick={onClose} style={{ fontSize: 11, padding: "1px 8px" }}>
           ✕
@@ -82,7 +84,7 @@ export default function QueryLogPanel({ entries, connectionName, onClear, onClos
         style={{ flex: 1, overflowY: "auto", fontSize: 12, marginRight: EDGE }}
       >
         {entries.length === 0 && (
-          <div style={{ padding: 12, color: "var(--text-muted)" }}>まだ実行したクエリはありません</div>
+          <div style={{ padding: 12, color: "var(--text-muted)" }}>{t.query.logEmpty}</div>
         )}
         {entries.map((e, i) => (
           <div
@@ -129,7 +131,7 @@ export default function QueryLogPanel({ entries, connectionName, onClear, onClos
                     }}
                     style={{ fontSize: 11, padding: "0 6px" }}
                   >
-                    コピー
+                    {t.common.copy}
                   </button>
                 </div>
               )}

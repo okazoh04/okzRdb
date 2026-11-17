@@ -25,7 +25,7 @@
 
 html, body, #root {
   height: 100%;
-  font-family: 'Segoe UI', 'Noto Sans JP', sans-serif;
+  font-family: 'Segoe UI', 'Noto Sans JP', 'Noto Sans KR', 'Noto Sans SC', 'Noto Sans TC', 'Noto Sans Thai', 'Noto Sans Arabic', 'Noto Sans', sans-serif;
   background: var(--bg);
   color: var(--text);
   font-size: 13px;

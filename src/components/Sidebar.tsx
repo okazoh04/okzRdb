@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { api, errorText } from "../api";
-import { ENV_COLOR, ENV_LABEL, policyLevel } from "../policy";
+import { ENV_COLOR, envLabel, opLabel, policyLevel } from "../policy";
+import { useI18n } from "../i18n";
+import type { Messages } from "../i18n";
 import type { ConnectionConfig, ObjectCounts, ObjectList, Selection } from "../types";
 import ConfirmDialog from "./ConfirmDialog";
 import ContextMenu from "./ContextMenu";
@@ -36,13 +38,13 @@ function loadMode(): TreeMode {
   }
 }
 
-function countsText(c?: ObjectCounts): string {
+function countsText(c: ObjectCounts | undefined, dict: Messages, tpl: (s: string, v: Record<string, number>) => string): string {
   if (!c) return "";
   const parts: string[] = [];
-  if (c.views) parts.push(`ビュー ${c.views}`);
-  if (c.routines) parts.push(`ルーチン ${c.routines}`);
-  if (c.triggers) parts.push(`トリガー ${c.triggers}`);
-  if (c.events) parts.push(`イベント ${c.events}`);
+  if (c.views) parts.push(tpl(dict.sidebar.countViews, { n: c.views }));
+  if (c.routines) parts.push(tpl(dict.sidebar.countRoutines, { n: c.routines }));
+  if (c.triggers) parts.push(tpl(dict.sidebar.countTriggers, { n: c.triggers }));
+  if (c.events) parts.push(tpl(dict.sidebar.countEvents, { n: c.events }));
   return parts.join(" · ");
 }
 
@@ -56,17 +58,18 @@ function ObjectGroups({
   onShow: (kind: string, name: string) => void;
   onDrop: (kind: string, name: string) => void;
 }) {
+  const { t: dict } = useI18n();
   const groups: { label: string; items: { name: string; kind: string }[] }[] = [
-    { label: "ビュー", items: list.views.map((name) => ({ name, kind: "view" })) },
+    { label: dict.sidebar.objViews, items: list.views.map((name) => ({ name, kind: "view" })) },
     {
-      label: "プロシージャ・関数",
+      label: dict.sidebar.objRoutines,
       items: list.routines.map((r) => ({
         name: r.name,
         kind: r.kind === "PROCEDURE" ? "procedure" : "function",
       })),
     },
-    { label: "トリガー", items: list.triggers.map((name) => ({ name, kind: "trigger" })) },
-    { label: "イベント", items: list.events.map((name) => ({ name, kind: "event" })) },
+    { label: dict.sidebar.objTriggers, items: list.triggers.map((name) => ({ name, kind: "trigger" })) },
+    { label: dict.sidebar.objEvents, items: list.events.map((name) => ({ name, kind: "event" })) },
   ];
   return (
     <>
@@ -84,7 +87,7 @@ function ObjectGroups({
               >
                 <span
                   onClick={() => onShow(it.kind, it.name)}
-                  title="定義を表示（読み取り専用）"
+                  title={dict.sidebar.showDefTitle}
                   style={{
                     flex: 1,
                     minWidth: 0,
@@ -100,7 +103,7 @@ function ObjectGroups({
                 </span>
                 <button
                   onClick={() => onDrop(it.kind, it.name)}
-                  title="削除（ポリシーで判定）"
+                  title={dict.sidebar.dropObjectTitle}
                   style={{ fontSize: 11, padding: "0 5px", background: "none", opacity: 0.6, color: "var(--red)" }}
                 >
                   ✕
@@ -128,6 +131,7 @@ export default function Sidebar({
   onSelect,
   onNotice,
 }: Props) {
+  const { t: dict, tpl } = useI18n();
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [dbs, setDbs] = useState<Record<string, string[]>>({});
   const [dbOpen, setDbOpen] = useState<Record<string, boolean>>({});
@@ -235,7 +239,7 @@ export default function Sidebar({
       const text = await api.showDefinition(connId, db, kind, name);
       setDefView({ title, text });
     } catch (e) {
-      setDefView({ title, text: `定義を読めませんでした: ${errorText(e)}` });
+      setDefView({ title, text: tpl(dict.sidebar.readDefFailed, { error: errorText(e) }) });
     }
   }
 
@@ -243,7 +247,7 @@ export default function Sidebar({
   function startDropObject(c: ConnectionConfig, db: string, kind: string, name: string) {
     const level = policyLevel(c.environment, "dropObject");
     if (level === "block") {
-      onNotice(`${ENV_LABEL[c.environment]}環境では「オブジェクトの削除」は禁止されています`, false);
+      onNotice(tpl(dict.policy.blocked, { env: envLabel(c.environment), op: opLabel("dropObject") }), false);
       return;
     }
     const target = { conn: c, db, kind, name };
@@ -258,7 +262,7 @@ export default function Sidebar({
     const key = dbKey(t.conn.id, t.db);
     try {
       await api.dropObject(t.conn.id, t.db, t.kind, t.name);
-      onNotice(`${t.db}.${t.name} を削除しました`, true);
+      onNotice(tpl(dict.sidebar.dropDone, { db: t.db, name: t.name }), true);
       // 一覧と件数を読み直す
       const [o, cnt] = await Promise.all([
         api.listObjects(t.conn.id, t.db),
@@ -267,7 +271,7 @@ export default function Sidebar({
       setObjs((x) => ({ ...x, [key]: o }));
       setCounts((x) => ({ ...x, [t.conn.id]: cnt }));
     } catch (e) {
-      onNotice(`削除に失敗しました: ${errorText(e)}`, false);
+      onNotice(tpl(dict.sidebar.dropFailed, { error: errorText(e) }), false);
     }
   }
 
@@ -275,12 +279,12 @@ export default function Sidebar({
   async function dumpDatabase(c: ConnectionConfig, db: string) {
     const path = await save({ defaultPath: `${db}.zip`, filters: [{ name: "ZIP", extensions: ["zip"] }] });
     if (!path) return;
-    onNotice(`${db} をダンプ中…`, true);
+    onNotice(tpl(dict.sidebar.dumping, { db }), true);
     try {
       const r = await api.dumpDatabase(c.id, db, path);
-      onNotice(`ダンプ完了: ${r.tables} テーブル / ${r.rows} 行`, true);
+      onNotice(tpl(dict.sidebar.dumpDone, { tables: r.tables, rows: r.rows }), true);
     } catch (e) {
-      onNotice(`ダンプに失敗: ${errorText(e)}`, false);
+      onNotice(tpl(dict.sidebar.dumpFailed, { error: errorText(e) }), false);
     }
   }
 
@@ -288,7 +292,7 @@ export default function Sidebar({
   function startRestore(c: ConnectionConfig, db: string) {
     const level = policyLevel(c.environment, "restoreDatabase");
     if (level === "block") {
-      onNotice(`${ENV_LABEL[c.environment]}環境では「DB リストア」は禁止されています`, false);
+      onNotice(tpl(dict.policy.blocked, { env: envLabel(c.environment), op: opLabel("restoreDatabase") }), false);
       return;
     }
     if (level === "warn") {
@@ -301,10 +305,10 @@ export default function Sidebar({
   async function runRestore(c: ConnectionConfig, db: string) {
     const picked = await open({ multiple: false, filters: [{ name: "ZIP", extensions: ["zip"] }] });
     if (typeof picked !== "string") return;
-    onNotice(`${db} をリストア中…`, true);
+    onNotice(tpl(dict.sidebar.restoring, { db }), true);
     try {
       const r = await api.restoreDatabase(c.id, db, picked);
-      onNotice(`リストア完了: ${r.tables} テーブル作成 / ${r.rows} 行`, true);
+      onNotice(tpl(dict.sidebar.restoreDone, { tables: r.tables, rows: r.rows }), true);
       // テーブル一覧を読み直せるように、この DB のキャッシュを捨てる
       setTables((t) => {
         const next = { ...t };
@@ -312,7 +316,7 @@ export default function Sidebar({
         return next;
       });
     } catch (e) {
-      onNotice(`リストアに失敗: ${errorText(e)}`, false);
+      onNotice(tpl(dict.sidebar.restoreFailed, { error: errorText(e) }), false);
     }
   }
 
@@ -329,16 +333,16 @@ export default function Sidebar({
           flexShrink: 0,
         }}
       >
-        <span style={{ color: "var(--accent)", fontWeight: 700, fontSize: 13, flex: 1 }}>接続</span>
+        <span style={{ color: "var(--accent)", fontWeight: 700, fontSize: 13, flex: 1 }}>{dict.sidebar.connections}</span>
         <button
           onClick={() => setMode(mode === "simple" ? "detail" : "simple")}
-          title="簡易：テーブルだけ ／ 詳細：ビュー・ルーチン・トリガー・イベントも表示"
+          title={dict.sidebar.modeTooltip}
           style={{ fontSize: 11, padding: "4px 8px", marginRight: 6 }}
         >
-          {mode === "simple" ? "簡易" : "詳細"}
+          {mode === "simple" ? dict.sidebar.modeSimple : dict.sidebar.modeDetail}
         </button>
         <button className="primary" onClick={onAdd} style={{ fontSize: 12, padding: "4px 10px" }}>
-          ＋ 追加
+          {dict.common.add}
         </button>
       </div>
 
@@ -346,7 +350,7 @@ export default function Sidebar({
       <div style={{ flex: 1, overflow: "auto" }}>
         {connections.length === 0 && (
           <div style={{ padding: "12px 10px", color: "var(--text-muted)", lineHeight: 1.6, fontSize: 12 }}>
-            接続がありません。「＋ 追加」から登録してください。
+            {dict.sidebar.noConnections}
           </div>
         )}
 
@@ -401,13 +405,13 @@ export default function Sidebar({
                     flexShrink: 0,
                   }}
                 >
-                  {ENV_LABEL[c.environment]}
+                  {envLabel(c.environment)}
                 </span>
                 {isConnected && (
                   <button
                     onClick={() => void loadDatabases(c)}
                     style={iconBtn}
-                    title="データベース一覧を再読み込み"
+                    title={dict.sidebar.reloadDbsTitle}
                   >
                     ↻
                   </button>
@@ -417,7 +421,7 @@ export default function Sidebar({
                     onClick={() => void disconnect(c)}
                     style={{ fontSize: 12, padding: "4px 10px", color: "var(--red)", flexShrink: 0 }}
                   >
-                    切断
+                    {dict.common.disconnect}
                   </button>
                 ) : (
                   <button
@@ -426,7 +430,7 @@ export default function Sidebar({
                     disabled={connecting === c.id}
                     style={{ fontSize: 12, padding: "4px 10px", flexShrink: 0 }}
                   >
-                    {connecting === c.id ? "接続中…" : "接続"}
+                    {connecting === c.id ? dict.common.connecting : dict.common.connect}
                   </button>
                 )}
                 <button
@@ -434,7 +438,7 @@ export default function Sidebar({
                     const rect = e.currentTarget.getBoundingClientRect();
                     setConnMenu({ id: c.id, x: rect.right - 150, y: rect.bottom + 2 });
                   }}
-                  title="その他の操作"
+                  title={dict.sidebar.moreActions}
                   style={{ fontSize: 12, padding: "4px 9px", flexShrink: 0, lineHeight: 1 }}
                 >
                   ⋯
@@ -447,8 +451,8 @@ export default function Sidebar({
                   y={connMenu.y}
                   onClose={() => setConnMenu(null)}
                   items={[
-                    { label: "編集", onClick: () => onEdit(c) },
-                    { label: "削除", onClick: () => setConfirmRemove(c), danger: true },
+                    { label: dict.sidebar.editConnection, onClick: () => onEdit(c) },
+                    { label: dict.sidebar.deleteConnection, onClick: () => setConfirmRemove(c), danger: true },
                   ]}
                 />
               )}
@@ -485,9 +489,9 @@ export default function Sidebar({
                       >
                         <span style={{ fontSize: 12, color: "var(--text-muted)", width: 12 }}>{open ? "▾" : "▸"}</span>
                         <span style={{ color: "var(--yellow)", fontSize: 13, flex: 1 }}>{db}</span>
-                        {mode === "simple" && countsText(counts[c.id]?.[db]) && (
+                        {mode === "simple" && countsText(counts[c.id]?.[db], dict, tpl) && (
                           <span style={{ fontSize: 10, color: "var(--text-muted)", whiteSpace: "nowrap" }}>
-                            {countsText(counts[c.id]?.[db])}
+                            {countsText(counts[c.id]?.[db], dict, tpl)}
                           </span>
                         )}
                         <button
@@ -496,7 +500,7 @@ export default function Sidebar({
                             void dumpDatabase(c, db);
                           }}
                           style={{ ...iconBtn, opacity: 0.6 }}
-                          title="データベースをダンプ（ZIP）"
+                          title={dict.sidebar.dumpDbTitle}
                         >
                           ⬇
                         </button>
@@ -506,7 +510,7 @@ export default function Sidebar({
                             startRestore(c, db);
                           }}
                           style={{ ...iconBtn, opacity: 0.6 }}
-                          title="ダンプ（ZIP）から復元"
+                          title={dict.sidebar.restoreDbTitle}
                         >
                           ⬆
                         </button>
@@ -556,8 +560,8 @@ export default function Sidebar({
 
       {pendingDrop && (
         <ConfirmDialog
-          title="オブジェクトの削除"
-          message={`${pendingDrop.db}.${pendingDrop.name} を削除します。元に戻せません。`}
+          title={opLabel("dropObject")}
+          message={tpl(dict.sidebar.dropObjectMessage, { db: pendingDrop.db, name: pendingDrop.name })}
           environment={pendingDrop.conn.environment}
           danger
           onCancel={() => setPendingDrop(null)}
@@ -595,9 +599,9 @@ export default function Sidebar({
             </pre>
             <div className="modal-actions">
               <span className="spacer" />
-              <button onClick={() => void navigator.clipboard.writeText(defView.text)}>コピー</button>
+              <button onClick={() => void navigator.clipboard.writeText(defView.text)}>{dict.common.copy}</button>
               <button className="primary" onClick={() => setDefView(null)}>
-                閉じる
+                {dict.common.close}
               </button>
             </div>
           </div>
@@ -606,8 +610,8 @@ export default function Sidebar({
 
       {pendingRestore && (
         <ConfirmDialog
-          title="DB リストア"
-          message={`${pendingRestore.db} に ZIP の内容を戻します。足りないテーブルは作成し、既存のテーブルには行を追加します。主キーが重なると失敗します。`}
+          title={dict.sidebar.restoreTitle}
+          message={tpl(dict.sidebar.restoreMessage, { db: pendingRestore.db })}
           environment={pendingRestore.conn.environment}
           danger
           onCancel={() => setPendingRestore(null)}
@@ -621,8 +625,8 @@ export default function Sidebar({
 
       {confirmRemove && (
         <ConfirmDialog
-          title="接続の削除"
-          message={`「${confirmRemove.name}」の接続設定を削除します。保存済みのパスワードも消えます。`}
+          title={dict.sidebar.removeTitle}
+          message={tpl(dict.sidebar.removeMessage, { name: confirmRemove.name })}
           environment={confirmRemove.environment}
           danger
           onCancel={() => setConfirmRemove(null)}

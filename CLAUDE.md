@@ -100,6 +100,8 @@ React UI
 | `objects.rs` | テーブル以外のオブジェクト（ビュー・ルーチン・トリガー・イベント）の一覧・件数・定義（SHOW CREATE）。読み取り専用 |
 | `users.rs` | ユーザー一覧（mysql.user）、権限（SHOW GRANTS）、作成・削除・付与・取り消し。権限と対象は検証してから SQL にする |
 | `components/UsersDialog.tsx` | 「ユーザーと権限」画面（タイトルバーの人のアイコン）。接続中のサーバーを選び、ユーザーを選ぶと権限を表示 |
+| `i18n.ts` / `I18nProvider.tsx` / `locales/*.ts` | 多言語。言語の一覧、辞書の選択、保存、ブラウザの言語の判定 |
+| `errcode.rs` | Rust からユーザー向けのエラーを「種類と引数」で返す。文はフロントの辞書 `errors` |
 | `components/QueryLogPanel.tsx` | クエリ履歴（時刻・結果・所要時間・接続/DB・クエリ） |
 | `lib/sqlOperation.ts` | 文の先頭キーワードから操作（読み取り／queryWrite／queryDdl）を判定。簡易判定で、DB の権限の代わりにはならない |
 | `components/Sidebar.tsx` | 接続 → DB → テーブルのツリー。接続・切断・編集・削除。切断・保存時は一覧キャッシュを捨てる |
@@ -118,6 +120,17 @@ React UI
 **行の書き込みの約束**: 主キーで行を特定する。主キーのないテーブルは編集・削除できない（追加は可能）。値は文字列でバインドし、数値列への代入は MariaDB の暗黙変換に任せる。BLOB 列は base64 表示のため、編集すると壊れる。表の中の編集で BLOB 列を除外するのは未対応。
 
 ## 設計ルール
+
+### 多言語（okzMongo と同じ 18 言語）
+
+- 辞書の基準は `src/locales/ja.ts`。型は `Messages = typeof ja`。他の 17 言語のファイルは `const xx: Messages = {...}` で書き、キーの漏れや余りは型で検出する。
+- 画面の文字列は直書きしない。コンポーネントでは `const { t, tpl } = useI18n();` を使い、`{t.table.addRow}`、`tpl(t.table.rowsRange, { total, from, to })` の形で引く。
+- サイドバーの中では、ファイル内の変数名 `t` と衝突するため、辞書を `dict` で受ける。
+- ポリシーの表示名は `envLabel` / `opLabel` / `permLabel`（`policy.ts`）。モジュールの中で辞書を引くときは `t()`（`i18n.ts`）。
+- エラーは「種類と引数」で返す。Rust 側は `errcode.rs` の `coded("種類", &[引数])`（引数は U+001F でつなぐ）。フロントの `translateError`（`api.ts`）が辞書 `errors` の文にする。DB や ssh の生のエラー文（英語）はそのまま出す。
+- 言語は `localStorage` の `okzrdb-locale` に保存。初期値はブラウザの言語（対応しなければ英語）。`ar` は `dir="rtl"`。
+- 新しい文字列を足すときは、`ja.ts` に足してから 17 言語すべてに足す（型が漏れを止める）。
+- 残っている日本語は、Rust の開発者向けのログ（`eprintln!`）とコメントだけ。
 
 ### デザイン
 
@@ -178,5 +191,7 @@ Linux デスクトップ（Tauri）の共通ルールに従う。`~/.claude/CLAU
 2. 行の追加・編集・削除を、テーブル画面からできるようにする（v0.5.0 で完了。残りは下の未決定事項）
 4. インポート／エクスポート（全件）、DB ダンプ・リストア
 5. 多言語対応（今は日本語のみ）
+
+**多言語（v0.15.0）**: 18 言語すべての辞書を作成。実機での表示（特に RTL のアラビア語、長い訳語で崩れないか）は未確認。
 
 **未確認**: 実際の MariaDB への接続・クエリ実行は、まだ動作確認していない（この環境に MariaDB がない）。`cargo check` と `tsc`、`vite build` は通している。

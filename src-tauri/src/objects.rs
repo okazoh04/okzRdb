@@ -120,7 +120,7 @@ pub async fn show_definition(
         "function" => ("FUNCTION", 2),
         "trigger" => ("TRIGGER", 2),
         "event" => ("EVENT", 3),
-        _ => return Err(format!("未知の種類です: {kind}")),
+        _ => return Err(crate::errcode::coded("unknownKind", &[kind])),
     };
     let target = format!("{}.{}", quote_ident(database), quote_ident(name));
     let row = sqlx::query(&format!("SHOW CREATE {keyword} {target}"))
@@ -143,7 +143,7 @@ pub async fn drop_object(
         "function" => "FUNCTION",
         "trigger" => "TRIGGER",
         "event" => "EVENT",
-        _ => return Err(format!("未知の種類です: {kind}")),
+        _ => return Err(crate::errcode::coded("unknownKind", &[kind])),
     };
     let target = format!("{}.{}", quote_ident(database), quote_ident(name));
     sqlx::query(&format!("DROP {keyword} {target}"))

@@ -20,10 +20,7 @@ pub fn load_or_create_key(dir: &Path) -> io::Result<Key256> {
         let bytes = fs::read(&path)?;
         if bytes.len() != 32 {
             // 壊れた鍵で作り直すと、保存済みパスワードが読めなくなるため止める
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "key.bin の形式が不正です。ファイルを確認してください",
-            ));
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "@@keyFileBroken"));
         }
         let mut key = [0u8; 32];
         key.copy_from_slice(&bytes);
@@ -52,7 +49,7 @@ pub fn encrypt(key: &Key256, plain: &str) -> Result<String, String> {
     let nonce = random_nonce();
     let ciphertext = cipher
         .encrypt(Nonce::from_slice(&nonce), plain.as_bytes())
-        .map_err(|_| "暗号化に失敗しました".to_string())?;
+        .map_err(|_| crate::errcode::coded("encryptFailed", &[]))?;
 
     let mut out = nonce.to_vec();
     out.extend(ciphertext);
@@ -66,14 +63,14 @@ pub fn decrypt(key: &Key256, stored: &str) -> Result<String, String> {
     };
     let data = base64::engine::general_purpose::STANDARD
         .decode(body)
-        .map_err(|_| "暗号化データの形式が不正です".to_string())?;
+        .map_err(|_| crate::errcode::coded("cipherFormat", &[]))?;
     if data.len() < NONCE_LEN {
-        return Err("暗号化データが短すぎます".to_string());
+        return Err(crate::errcode::coded("cipherShort", &[]));
     }
     let (nonce, ciphertext) = data.split_at(NONCE_LEN);
     let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(key));
     let plain = cipher
         .decrypt(Nonce::from_slice(nonce), ciphertext)
-        .map_err(|_| "復号に失敗しました（鍵が変わった可能性があります）".to_string())?;
-    String::from_utf8(plain).map_err(|_| "復号結果が UTF-8 ではありません".to_string())
+        .map_err(|_| crate::errcode::coded("decryptFailed", &[]))?;
+    String::from_utf8(plain).map_err(|_| crate::errcode::coded("utf8", &[]))
 }

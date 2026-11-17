@@ -29,17 +29,18 @@ pub enum Op {
 }
 
 impl Op {
-    pub fn label(self) -> &'static str {
+    /// 辞書のキー（フロントの op 項目と同じ名前）。表示名はフロントが持つ
+    pub fn key(self) -> &'static str {
         match self {
-            Op::InsertRow => "行の追加",
-            Op::UpdateRow => "行の更新",
-            Op::DeleteRow => "行の削除",
-            Op::ImportTable => "インポート",
-            Op::RestoreDatabase => "DB リストア",
-            Op::QueryWrite => "クエリでの書き込み",
-            Op::QueryDdl => "クエリでの DDL",
-            Op::DropObject => "オブジェクトの削除",
-            Op::AccountChange => "アカウントの変更",
+            Op::InsertRow => "insertRow",
+            Op::UpdateRow => "updateRow",
+            Op::DeleteRow => "deleteRow",
+            Op::ImportTable => "importTable",
+            Op::RestoreDatabase => "restoreDatabase",
+            Op::QueryWrite => "queryWrite",
+            Op::QueryDdl => "queryDdl",
+            Op::DropObject => "dropObject",
+            Op::AccountChange => "accountChange",
         }
     }
 }
@@ -174,15 +175,6 @@ pub fn save(dir: &Path, policy: &Policy) -> Result<(), String> {
     let tmp = dir.join(format!("{FILE_NAME}.tmp"));
     fs::write(&tmp, text).map_err(|e| e.to_string())?;
     fs::rename(&tmp, &path).map_err(|e| e.to_string())
-}
-
-/// 環境の表示名（エラー文に使う）
-pub fn env_label(environment: &str) -> &'static str {
-    match environment {
-        "staging" => "検証",
-        "development" => "開発",
-        _ => "本番",
-    }
 }
 
 // ---- SQL の操作判定（フロントの sqlOperation と同じ規則）----

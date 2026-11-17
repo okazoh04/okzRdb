@@ -1,4 +1,5 @@
 import { api } from "./api";
+import { t } from "./i18n";
 import type { EnvironmentTier } from "./types";
 
 // okzMongo の環境別ポリシーを MariaDB の操作に合わせたもの。
@@ -91,38 +92,17 @@ export function permissionFor(
   return policy[env][op];
 }
 
-// 表示用のラベルと色（okzMongo と同じ割り当て）
-export const ENV_LABEL: Record<EnvironmentTier, string> = {
-  production: "本番",
-  staging: "検証",
-  development: "開発",
-};
-
+// 表示用の色（okzMongo と同じ割り当て）
 export const ENV_COLOR: Record<EnvironmentTier, string> = {
   production: "var(--red)",
   staging: "var(--yellow)",
   development: "var(--green)",
 };
 
-export const OP_LABEL: Record<OperationKey, string> = {
-  insertRow: "行の追加",
-  updateRow: "行の更新",
-  deleteRow: "行の削除",
-  dropTable: "テーブル削除",
-  truncateTable: "テーブルの TRUNCATE",
-  importTable: "インポート",
-  restoreDatabase: "DB リストア",
-  queryWrite: "クエリでの書き込み",
-  queryDdl: "クエリでの DDL",
-  dropObject: "オブジェクトの削除",
-  accountChange: "アカウントの変更",
-};
-
-export const PERMISSION_LABEL: Record<PermissionLevel, string> = {
-  allow: "許可",
-  warn: "警告",
-  block: "禁止",
-};
+// 表示名は今の言語の辞書から引く（言語を変えると次の描画から変わる）
+export const envLabel = (env: EnvironmentTier): string => t().env[env];
+export const opLabel = (op: OperationKey): string => t().op[op];
+export const permLabel = (level: PermissionLevel): string => t().perm[level];
 
 // ポリシーの正は Rust 側（policy.json）。ここでは画面の表示と事前の確認に使う写しを持つ。
 // 禁止の判定は必ずバックエンドで行うので、写しがずれても安全側に止まる

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, errorText } from "../api";
-import { ENV_LABEL, policyLevel } from "../policy";
+import { envLabel, opLabel, policyLevel } from "../policy";
+import { useI18n } from "../i18n";
 import type { ConnectionConfig, UserAccount } from "../types";
 import ConfirmDialog from "./ConfirmDialog";
 
@@ -26,6 +27,7 @@ type Panel =
 // 一覧・権限の表示に、作成・削除・権限の付与と取り消しを加えた画面。
 // 変更は「アカウントの変更」のポリシーで判定する（禁止は実行しない、警告は確認を出す）
 export default function UsersDialog({ connected, initialConnectionId, onClose }: Props) {
+  const { t, tpl } = useI18n();
   const [connId, setConnId] = useState<string>(
     initialConnectionId && connected.some((c) => c.id === initialConnectionId)
       ? initialConnectionId
@@ -97,7 +99,7 @@ export default function UsersDialog({ connected, initialConnectionId, onClose }:
     if (!conn) return;
     const level = policyLevel(conn.environment, "accountChange");
     if (level === "block") {
-      setError(`${ENV_LABEL[conn.environment]}環境では「アカウントの変更」は禁止されています`);
+      setError(tpl(t.policy.blocked, { env: envLabel(conn.environment), op: opLabel("accountChange") }));
       return;
     }
     if (level === "warn") {
@@ -125,11 +127,11 @@ export default function UsersDialog({ connected, initialConnectionId, onClose }:
     const user = newUser.trim();
     const host = newHost.trim() || "%";
     if (!user) {
-      setError("ユーザー名を入力してください（匿名ユーザーは作れません）");
+      setError(t.errors.userNameRequired);
       return;
     }
-    guarded(`ユーザー ${user}@${host} を作成します。`, () =>
-      change(`${user}@${host} を作成しました`, async () => {
+    guarded(tpl(t.users.createConfirm, { account: `${user}@${host}` }), () =>
+      change(tpl(t.users.createDone, { account: `${user}@${host}` }), async () => {
         await api.createUser(connId, user, host, newPassword || null);
         setNewPassword("");
       }),
@@ -141,8 +143,8 @@ export default function UsersDialog({ connected, initialConnectionId, onClose }:
     const u = selected;
     const self = conn && u.user === conn.username;
     guarded(
-      `${u.user}@${u.host} を削除します。${self ? "（接続に使っているユーザーです）" : ""}`,
-      () => change(`${u.user}@${u.host} を削除しました`, () => api.dropUser(connId, u.user, u.host)),
+      tpl(t.users.dropConfirm, { account: `${u.user}@${u.host}`, self: self ? t.users.dropSelfNote : "" }),
+      () => change(tpl(t.users.dropDone, { account: `${u.user}@${u.host}` }), () => api.dropUser(connId, u.user, u.host)),
       true,
     );
   }
@@ -152,14 +154,14 @@ export default function UsersDialog({ connected, initialConnectionId, onClose }:
     const u = selected;
     const target = `${u.user}@${u.host}`;
     if (privs.length === 0) {
-      setError("権限を 1 つ以上選んでください");
+      setError(t.errors.privRequired);
       return;
     }
-    const text = `${target} に ${privs.join(", ")} を ${revoke ? "取り消し" : "付与"}します（対象：${object}）。`;
+    const text = tpl(t.users.grantConfirm, { account: target, privs: privs.join(", "), action: revoke ? t.common.revoke : t.common.grant, object });
     guarded(
-      text + (!revoke && withGrant ? " 他のユーザーへ権限を渡せる設定も付きます。" : ""),
+      text + (!revoke && withGrant ? t.users.grantConfirmNote : ""),
       () =>
-        change(`${target} の権限を${revoke ? "取り消し" : "付与"}しました`, () =>
+        change(revoke ? tpl(t.users.revokeDone, { account: target }) : tpl(t.users.grantDone, { account: target }), () =>
           revoke
             ? api.revokePrivileges(connId, u.user, u.host, privs, object)
             : api.grantPrivileges(connId, u.user, u.host, privs, object, withGrant),
@@ -174,10 +176,10 @@ export default function UsersDialog({ connected, initialConnectionId, onClose }:
   const headerButtons = (
     <>
       <button onClick={() => setPanel({ kind: "create" })} disabled={!connId} className="primary">
-        ＋ ユーザーを作成
+        {t.users.newUser}
       </button>
       <button onClick={() => setReloadKey((k) => k + 1)} disabled={loading || !connId}>
-        再読込
+        {t.common.reload}
       </button>
     </>
   );
@@ -186,12 +188,12 @@ export default function UsersDialog({ connected, initialConnectionId, onClose }:
     <div className="modal-overlay" onClick={onClose}>
       <div className="modal wide" onClick={(e) => e.stopPropagation()} style={{ width: 800 }}>
         <div className="modal-head">
-          <span className="modal-title">ユーザーと権限</span>
+          <span className="modal-title">{t.users.title}</span>
           {connected.length > 0 && (
             <select value={connId} onChange={(e) => setConnId(e.target.value)} style={{ marginRight: 8 }}>
               {connected.map((c) => (
                 <option key={c.id} value={c.id}>
-                  {c.name}（{ENV_LABEL[c.environment]}）
+                  {tpl(t.users.connectedOption, { name: c.name, env: envLabel(c.environment) })}
                 </option>
               ))}
             </select>
@@ -204,7 +206,7 @@ export default function UsersDialog({ connected, initialConnectionId, onClose }:
 
         {connected.length === 0 ? (
           <div style={{ color: "var(--text-muted)", padding: 16 }}>
-            接続中のサーバーがありません。先に接続してください。
+            {t.users.noConnections}
           </div>
         ) : (
           <>
@@ -223,9 +225,9 @@ export default function UsersDialog({ connected, initialConnectionId, onClose }:
                   maxHeight: "60vh",
                 }}
               >
-                {loading && <div style={{ padding: 10, color: "var(--text-muted)" }}>読み込み中…</div>}
+                {loading && <div style={{ padding: 10, color: "var(--text-muted)" }}>{t.common.loading}</div>}
                 {!loading && users.length === 0 && !error && (
-                  <div style={{ padding: 10, color: "var(--text-muted)" }}>ユーザーがいません</div>
+                  <div style={{ padding: 10, color: "var(--text-muted)" }}>{t.users.noUsers}</div>
                 )}
                 {users.map((u) => {
                   const isSel = selected?.user === u.user && selected?.host === u.host;
@@ -241,7 +243,7 @@ export default function UsersDialog({ connected, initialConnectionId, onClose }:
                         borderBottom: "1px solid var(--surface)",
                       }}
                     >
-                      <span style={{ color: "var(--text)" }}>{u.user || "（匿名）"}</span>
+                      <span style={{ color: "var(--text)" }}>{u.user || t.users.anonymous}</span>
                       <span style={{ color: "var(--text-muted)" }}>@{u.host}</span>
                     </div>
                   );
@@ -252,17 +254,17 @@ export default function UsersDialog({ connected, initialConnectionId, onClose }:
               <div style={{ flex: 1, minWidth: 0 }}>
                 {panel.kind === "create" && (
                   <div style={{ display: "flex", flexDirection: "column", gap: 8, fontSize: 12 }}>
-                    <div style={{ color: "var(--accent)", fontWeight: 600 }}>ユーザーを作成</div>
+                    <div style={{ color: "var(--accent)", fontWeight: 600 }}>{t.users.createTitle}</div>
                     <label>
-                      ユーザー名
+                      {t.users.userName}
                       <input value={newUser} onChange={(e) => setNewUser(e.target.value)} style={{ width: "100%" }} />
                     </label>
                     <label>
-                      ホスト（% は任意の接続元）
+                      {t.users.hostLabel}
                       <input value={newHost} onChange={(e) => setNewHost(e.target.value)} style={{ width: "100%" }} />
                     </label>
                     <label>
-                      パスワード（空なら設定しない）
+                      {t.users.passwordOptional}
                       <input
                         type="password"
                         value={newPassword}
@@ -272,9 +274,9 @@ export default function UsersDialog({ connected, initialConnectionId, onClose }:
                     </label>
                     <div className="modal-actions">
                       <span className="spacer" />
-                      <button onClick={() => setPanel({ kind: "grants" })}>戻る</button>
+                      <button onClick={() => setPanel({ kind: "grants" })}>{t.common.back}</button>
                       <button className="primary" onClick={askCreate}>
-                        作成
+                        {t.common.create}
                       </button>
                     </div>
                   </div>
@@ -283,7 +285,7 @@ export default function UsersDialog({ connected, initialConnectionId, onClose }:
                 {(panel.kind === "grant" || panel.kind === "revoke") && selected && (
                   <div style={{ display: "flex", flexDirection: "column", gap: 8, fontSize: 12 }}>
                     <div style={{ color: "var(--accent)", fontWeight: 600 }}>
-                      {panel.kind === "grant" ? "権限を付与" : "権限を取り消し"}：{selected.user}@{selected.host}
+                      {panel.kind === "grant" ? t.users.grantPrivs : t.users.revokePrivs}：{selected.user}@{selected.host}
                     </div>
                     <div style={{ display: "flex", flexWrap: "wrap", gap: "4px 10px" }}>
                       {PRIVILEGES.map((p) => (
@@ -294,23 +296,23 @@ export default function UsersDialog({ connected, initialConnectionId, onClose }:
                       ))}
                     </div>
                     <label>
-                      対象（*.* ／ データベース.* ／ データベース.テーブル）
+                      {t.users.targetLabel}
                       <input value={object} onChange={(e) => setObject(e.target.value)} style={{ width: "100%" }} />
                     </label>
                     {panel.kind === "grant" && (
                       <label style={{ display: "flex", alignItems: "center", gap: 6 }}>
                         <input type="checkbox" checked={withGrant} onChange={(e) => setWithGrant(e.target.checked)} />
-                        他のユーザーへ権限を渡せる（WITH GRANT OPTION）
+                        {t.users.withGrantOption}
                       </label>
                     )}
                     <div className="modal-actions">
                       <span className="spacer" />
-                      <button onClick={() => setPanel({ kind: "grants" })}>戻る</button>
+                      <button onClick={() => setPanel({ kind: "grants" })}>{t.common.back}</button>
                       <button
                         className={panel.kind === "grant" ? "primary" : "danger"}
                         onClick={() => askGrant(panel.kind === "revoke")}
                       >
-                        {panel.kind === "grant" ? "付与" : "取り消し"}
+                        {panel.kind === "grant" ? t.users.grantButton : t.users.revokeButton}
                       </button>
                     </div>
                   </div>
@@ -320,17 +322,17 @@ export default function UsersDialog({ connected, initialConnectionId, onClose }:
                   <>
                     {!selected && (
                       <div style={{ color: "var(--text-muted)", padding: 10 }}>
-                        ユーザーを選ぶと、付与されている権限を表示します。
+                        {t.users.selectHint}
                       </div>
                     )}
                     {selected && (
                       <>
                         <div style={{ display: "flex", gap: 6, marginBottom: 6 }}>
-                          <button onClick={() => setPanel({ kind: "grant" })}>権限を付与</button>
-                          <button onClick={() => setPanel({ kind: "revoke" })}>権限を取り消し</button>
+                          <button onClick={() => setPanel({ kind: "grant" })}>{t.users.grantPrivs}</button>
+                          <button onClick={() => setPanel({ kind: "revoke" })}>{t.users.revokePrivs}</button>
                           <span className="spacer" />
                           <button className="danger" onClick={askDrop}>
-                            削除
+                            {t.users.deleteButton}
                           </button>
                         </div>
                         <pre
@@ -361,13 +363,13 @@ export default function UsersDialog({ connected, initialConnectionId, onClose }:
         <div className="modal-actions">
           <span className="spacer" />
           <button className="primary" onClick={onClose}>
-            閉じる
+            {t.common.close}
           </button>
         </div>
 
         {pending && (
           <ConfirmDialog
-            title="アカウントの変更"
+            title={t.users.accountChange}
             message={pending.message}
             environment={conn?.environment ?? "development"}
             danger={pending.danger}

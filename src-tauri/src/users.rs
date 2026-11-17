@@ -65,13 +65,13 @@ pub async fn show_grants(pool: &MySqlPool, user: &str, host: &str) -> Result<Vec
 /// 権限の一覧を検証して、SQL に入れる形（"SELECT, INSERT"）にする
 pub fn validate_privileges(list: &[String]) -> Result<String, String> {
     if list.is_empty() {
-        return Err("権限を 1 つ以上選んでください".to_string());
+        return Err(crate::errcode::coded("privRequired", &[]));
     }
     let mut out = Vec::new();
     for p in list {
         let up = p.trim().to_ascii_uppercase();
         if !PRIVILEGES.contains(&up.as_str()) {
-            return Err(format!("未対応の権限です: {p}"));
+            return Err(crate::errcode::coded("privUnknown", &[p]));
         }
         if !out.contains(&up) {
             out.push(up);
@@ -84,9 +84,9 @@ pub fn validate_privileges(list: &[String]) -> Result<String, String> {
 pub fn validate_object(object: &str) -> Result<String, String> {
     let (db, table) = object
         .split_once('.')
-        .ok_or_else(|| "対象は *.* ／ データベース.* ／ データベース.テーブル の形で指定してください".to_string())?;
+        .ok_or_else(|| crate::errcode::coded("targetFormat", &[]))?;
     if db.is_empty() || table.is_empty() {
-        return Err("対象が空です".to_string());
+        return Err(crate::errcode::coded("targetEmpty", &[]));
     }
     let db_part = if db == "*" { "*".to_string() } else { quote_ident(db) };
     let table_part = if table == "*" { "*".to_string() } else { quote_ident(table) };

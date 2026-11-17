@@ -1,6 +1,7 @@
 // Rust 側コマンドの薄いラッパー。エラーは Rust の Err(String) がそのまま文字列で届く
 
 import { invoke } from "@tauri-apps/api/core";
+import { t } from "./i18n";
 import type { ConnectionConfig, ObjectCounts, ObjectList, QueryResult, TablePage, TransferResult, UserAccount } from "./types";
 import type { PolicyMatrix } from "./policy";
 
@@ -67,6 +68,30 @@ export const api = {
     invoke<QueryResult>("execute_query", { connectionId, database, sql }),
 };
 
+/**
+ * エラーの文字列を、今の言語の文にする。
+ * Rust 側は表示文を持たず、「@@種類|引数|引数」の形で返す（種類は辞書の errors のキー）。
+ * DB や ssh が返す生の文（英語）は、そのまま出す。
+ */
+export function translateError(raw: string): string {
+  if (!raw.startsWith("@@")) return raw;
+  // Rust 側は引数を U+001F（単位区切り）でつないで返す
+  const [key, ...rest] = raw.slice(2).split("\u001f");
+  const dict = t();
+  const table = dict.errors as Record<string, string>;
+  const template = table[key];
+  if (!template) return raw;
+  let args = rest;
+  if (key === "policyBlocked") {
+    // 引数は環境と操作の名前（キー）。表示名に直す
+    const envs = dict.env as Record<string, string>;
+    const ops = dict.op as Record<string, string>;
+    args = [envs[rest[0]] ?? rest[0], ops[rest[1]] ?? rest[1]];
+  }
+  return template.replace(/\{(\d+)\}/g, (_, i: string) => args[Number(i)] ?? "");
+}
+
 export function errorText(e: unknown): string {
-  return typeof e === "string" ? e : e instanceof Error ? e.message : String(e);
+  const raw = typeof e === "string" ? e : e instanceof Error ? e.message : String(e);
+  return translateError(raw);
 }

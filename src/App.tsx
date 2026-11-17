@@ -2,6 +2,7 @@ import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import type { MouseEvent } from "react";
 import { api, errorText } from "./api";
 import { ENV_COLOR, loadPolicy } from "./policy";
+import { LOCALES, useI18n } from "./i18n";
 import type { ConnectionConfig, Selection } from "./types";
 import About from "./components/About";
 import ConnectionForm from "./components/ConnectionForm";
@@ -47,6 +48,8 @@ const tabKey = (s: Selection) => `${s.connectionId}::${s.database ?? ""}::${s.ta
 type FormState = { initial: ConnectionConfig | null } | null;
 
 export default function App() {
+  const { t, tpl, locale, setLocale } = useI18n();
+  const [showLangPicker, setShowLangPicker] = useState(false);
   const [connections, setConnections] = useState<ConnectionConfig[]>([]);
   const [connectedIds, setConnectedIds] = useState<Set<string>>(new Set());
   // サイドバーで選んでいる位置（ハイライト用）
@@ -108,7 +111,7 @@ export default function App() {
     try {
       setConnections(await api.listConnections());
     } catch (e) {
-      setNotice(`接続一覧の読み込みに失敗しました: ${errorText(e)}`);
+      setNotice(tpl(t.app.listFailed, { error: errorText(e) }));
     }
   }, []);
 
@@ -134,10 +137,10 @@ export default function App() {
       setSelection((s) => (s?.connectionId === c.id ? null : s));
       setOpenTabs((tabs) => tabs.filter((t) => t.connectionId !== c.id));
       setActiveKey((k) => (k && k.startsWith(`${c.id}::`) ? null : k));
-      setNotice(`「${c.name}」を削除しました`);
+      setNotice(tpl(t.app.removed, { name: c.name }));
       await reload();
     } catch (e) {
-      setNotice(`削除に失敗しました: ${errorText(e)}`);
+      setNotice(tpl(t.app.removeFailed, { error: errorText(e) }));
     }
   }
 
@@ -276,7 +279,7 @@ export default function App() {
                   >
                     <span>{`${tab.database} ▸ ${tab.table}`}</span>
                     <button
-                      title="閉じる"
+                      title={t.app.closeTab}
                       onClick={(e) => {
                         e.stopPropagation();
                         closeTab(key);
@@ -319,7 +322,7 @@ export default function App() {
                         color: isOn ? "var(--accent)" : "var(--text-muted)",
                       }}
                     >
-                      {v === "data" ? "データ" : "クエリ"}
+                      {v === "data" ? t.query.subData : t.query.subQuery}
                     </button>
                   );
                 })}
@@ -375,10 +378,10 @@ export default function App() {
               }}
             >
               {connections.length === 0
-                ? "「＋ 追加」から接続先を登録してください"
+                ? t.app.emptyNoConn
                 : selectedConnection
-                  ? "左の一覧からテーブルを選択してください"
-                  : "左の一覧から接続先を選択してください"}
+                  ? t.app.emptySelectTable
+                  : t.app.emptySelectConn}
             </div>
           )}
         </div>
@@ -409,7 +412,7 @@ export default function App() {
         }}
       >
         <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-          {notice || (activeTab ? `${activeConn?.name ?? ""} ▸ ${activeTab.database} ▸ ${activeTab.table}` : "未接続")}
+          {notice || (activeTab ? `${activeConn?.name ?? ""} ▸ ${activeTab.database} ▸ ${activeTab.table}` : t.app.notConnected)}
         </span>
         <button
           onClick={() => setShowQueryLog((v) => !v)}
@@ -422,10 +425,62 @@ export default function App() {
             color: showQueryLog ? "var(--accent)" : "var(--text-muted)",
           }}
         >
-          クエリ履歴 ({queryLog.length})
+          {tpl(t.query.logButton, { n: queryLog.length })}
         </button>
+        {/* 言語（okzMongo と同じく下の帯の左端） */}
+        <div style={{ position: "relative" }}>
+          <button
+            onClick={() => setShowLangPicker((v) => !v)}
+            title={t.titlebar.language}
+            style={{ background: "none", border: "none", cursor: "pointer", fontSize: 14, padding: "0 4px", color: "var(--text-muted)", lineHeight: 1 }}
+          >
+            🌐
+          </button>
+          {showLangPicker && (
+            <>
+              <div onClick={() => setShowLangPicker(false)} style={{ position: "fixed", inset: 0, zIndex: 99 }} />
+              <div
+                style={{
+                  position: "absolute",
+                  bottom: 28,
+                  left: 0,
+                  background: "var(--bg2)",
+                  border: "1px solid var(--border)",
+                  borderRadius: 6,
+                  overflow: "hidden",
+                  zIndex: 100,
+                  minWidth: 160,
+                  boxShadow: "0 4px 12px rgba(0,0,0,0.3)",
+                }}
+              >
+                {LOCALES.map((l) => (
+                  <button
+                    key={l.value}
+                    onClick={() => {
+                      setLocale(l.value);
+                      setShowLangPicker(false);
+                    }}
+                    style={{
+                      display: "block",
+                      width: "100%",
+                      textAlign: "left",
+                      padding: "6px 16px",
+                      background: l.value === locale ? "var(--accent)" : "none",
+                      color: l.value === locale ? "var(--bg3)" : "var(--text)",
+                      border: "none",
+                      cursor: "pointer",
+                      fontSize: 13,
+                    }}
+                  >
+                    {l.label}
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
+        </div>
         <span style={{ flex: 1 }} />
-        <span>接続中: {connectedIds.size}</span>
+        <span>{tpl(t.app.connectedCount, { n: connectedIds.size })}</span>
       </div>
 
       {form && (
@@ -436,7 +491,7 @@ export default function App() {
             // 保存時に Rust 側がプールとトンネルを閉じるため、接続状態も外す
             markDisconnected(saved.id);
             setForm(null);
-            setNotice(`「${saved.name}」を保存しました`);
+            setNotice(tpl(t.app.saved, { name: saved.name }));
             void reload();
           }}
         />

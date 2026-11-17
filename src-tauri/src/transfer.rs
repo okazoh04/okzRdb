@@ -142,9 +142,9 @@ async fn import_lines<R: BufRead>(
             continue;
         }
         let v: Value = serde_json::from_str(&line)
-            .map_err(|e| format!("{} 行目の JSON が不正です: {e}", idx + 1))?;
+            .map_err(|e| crate::errcode::coded("jsonLine", &[&(idx + 1).to_string(), &e.to_string()]))?;
         let Value::Object(obj) = v else {
-            return Err(format!("{} 行目が JSON のオブジェクトではありません", idx + 1));
+            return Err(crate::errcode::coded("jsonNotObject", &[&(idx + 1).to_string()]));
         };
 
         let names = match &cols {
@@ -156,7 +156,7 @@ async fn import_lines<R: BufRead>(
             }
         };
         if obj.len() != names.len() || names.iter().any(|k| !obj.contains_key(k)) {
-            return Err(format!("{} 行目の列が最初の行と一致しません", idx + 1));
+            return Err(crate::errcode::coded("columnMismatch", &[&(idx + 1).to_string()]));
         }
 
         batch.push(obj);
