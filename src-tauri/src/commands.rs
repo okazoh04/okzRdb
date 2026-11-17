@@ -120,6 +120,20 @@ pub async fn list_tables(
     db::list_tables(&pool, &database).await
 }
 
+/// テーブルの 1 ページを取得する（閲覧専用。ポリシーの対象外）
+#[tauri::command]
+pub async fn fetch_table_page(
+    state: State<'_, AppState>,
+    connection_id: String,
+    database: String,
+    table: String,
+    offset: u64,
+    limit: u64,
+) -> Result<db::TablePage, String> {
+    let pool = get_pool(&state, &connection_id).await?;
+    db::fetch_table_page(&pool, &database, &table, offset, limit).await
+}
+
 /// SQL を実行する。database を指定すると、その DB を選択してから実行する
 #[tauri::command]
 pub async fn execute_query(

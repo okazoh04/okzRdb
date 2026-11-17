@@ -47,3 +47,12 @@ export interface QueryResult {
   affectedRows: number | null;
   elapsedMs: number;
 }
+
+/** テーブルの 1 ページ分（閲覧用） */
+export interface TablePage {
+  columns: string[];
+  rows: (string | number | boolean | null)[][];
+  total: number;
+  offset: number;
+  limit: number;
+}

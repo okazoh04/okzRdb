@@ -5,6 +5,7 @@ import { api, errorText } from "./api";
 import type { ConnectionConfig, Selection } from "./types";
 import ConnectionForm from "./components/ConnectionForm";
 import Sidebar from "./components/Sidebar";
+import TableView from "./components/TableView";
 
 type ResizeDirection = Parameters<ReturnType<typeof getCurrentWindow>["startResizeDragging"]>[0];
 
@@ -174,13 +175,13 @@ export default function App() {
         </aside>
         <div className="sidebar-resizer" onMouseDown={startSidebarDrag} />
         <main className="main">
-          {selection?.table ? (
-            <div className="pane-info">
-              <h2>{selection.table}</h2>
-              <p>
-                {selection.database} のテーブル。データの表示は次の段階で実装します。
-              </p>
-            </div>
+          {selection?.table && selection.database ? (
+            <TableView
+              key={`${selection.connectionId}/${selection.database}/${selection.table}`}
+              connectionId={selection.connectionId}
+              database={selection.database}
+              table={selection.table}
+            />
           ) : selection?.database ? (
             <div className="pane-info">
               <h2>{selection.database}</h2>

@@ -67,7 +67,7 @@ React UI
 | `storage.rs` | `connections.json` の読み書き。パスワードは暗号化して書き、読むときに復号する |
 | `crypto.rs` | AES-256-GCM。暗号鍵は `key.bin`（0600）。暗号化済みは `enc:` で始まる Base64 |
 
-**現在のコマンド**: `list_connections` / `save_connection` / `remove_connection` / `test_connection` / `connect` / `disconnect` / `list_databases` / `list_tables` / `execute_query`
+**現在のコマンド**: `list_connections` / `save_connection` / `remove_connection` / `test_connection` / `connect` / `disconnect` / `list_databases` / `list_tables` / `fetch_table_page` / `execute_query`
 
 **SSH の扱い**: `ConnectionConfig.ssh` が `Some` ならトンネル経由。`connect` で初めて見たホストキーを接続設定に記録する。記録済みと違えば `HOST_KEY_CHANGED` で接続を拒否する。ホストキーのリセットはフォームの「リセット」で行う。SSH エージェント認証は未対応（鍵ファイルかパスワード）。
 
@@ -120,7 +120,7 @@ Linux デスクトップ（Tauri）の共通ルールに従う。`~/.claude/CLAU
 
 ### バージョニング
 
-`major.minor.patch`。不具合修正・内部整理は patch、小規模な機能追加は minor、大規模な改訂は major。`package.json`・`src-tauri/Cargo.toml`・`src-tauri/tauri.conf.json` の 3 か所を揃えて上げる。現在は `0.3.0`（接続の追加・保存・ツリー表示・SSH トンネル・枠の掴みしろとサイドバー幅の変更まで）。
+`major.minor.patch`。不具合修正・内部整理は patch、小規模な機能追加は minor、大規模な改訂は major。`package.json`・`src-tauri/Cargo.toml`・`src-tauri/tauri.conf.json` の 3 か所を揃えて上げる。現在は `0.4.0`（接続・SSH・ツリー・枠の掴みしろ・テーブルの閲覧まで）。
 
 ### Git
 
@@ -139,13 +139,14 @@ Linux デスクトップ（Tauri）の共通ルールに従う。`~/.claude/CLAU
 - MariaDB 接続（sqlx）、一覧取得、SQL 実行、セル値の JSON 化
 - 接続の追加・編集・削除、テスト接続、`connections.json` への保存（パスワードは AES-256-GCM で暗号化）
 - SSH トンネル経由の接続（鍵ファイル・パスワード、ホストキーの TOFU）
+- テーブルの中身の表示（50 行ずつ、前後のページ送り。閲覧専用。`fetch_table_page` は `SHOW COLUMNS` で列名を取り、0 件でも見出しを出す）
 - サイドバーのツリー（接続 → DB → テーブル）、テーブル選択時の表示は仮
 - 環境別ポリシーの型と初期値
 - 4 段のレイアウトと掴みしろ（外側 5px の帯の中に収める。角は 10px の帯を 2 本に分ける）、サイドバー幅の変更（220〜600px、`okzrdb-sidebar-width` に保存）、配色
 
 **まだのこと（優先順）**
 1. ポリシーの適用（UI の確認ダイアログと、必要ならバックエンドでの強制）
-2. テーブルのデータ一覧（ページ送り）と行の追加・編集・削除
+2. 行の追加・編集・削除（ポリシーの対象）
 3. クエリパッドと結果表示、履歴パネル
 4. インポート／エクスポート（全件）、DB ダンプ・リストア
 5. 多言語対応（今は日本語のみ）

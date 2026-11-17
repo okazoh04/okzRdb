@@ -221,3 +221,55 @@ fn decode_cell(row: &sqlx::mysql::MySqlRow, idx: usize) -> serde_json::Value {
     }
     Value::from(format!("<{}>", type_name))
 }
+
+/// テーブルの 1 ページ分。total は全件数（ページ送りの上限計算に使う）
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TablePage {
+    pub columns: Vec<String>,
+    pub rows: Vec<Vec<serde_json::Value>>,
+    pub total: u64,
+    pub offset: u64,
+    pub limit: u64,
+}
+
+/// 1 ページの最大行数（画面から要求される値の上限）
+pub const PAGE_MAX: u64 = 1000;
+
+/// テーブルの一部を取得する。列名は SHOW COLUMNS で取るため、0 件でも見出しが出る
+pub async fn fetch_table_page(
+    pool: &MySqlPool,
+    database: &str,
+    table: &str,
+    offset: u64,
+    limit: u64,
+) -> Result<TablePage, String> {
+    let limit = limit.clamp(1, PAGE_MAX);
+    let target = format!("{}.{}", quote_ident(database), quote_ident(table));
+    let mut conn = pool.acquire().await.map_err(|e| e.to_string())?;
+
+    let columns: Vec<String> = sqlx::query(&format!("SHOW COLUMNS FROM {target}"))
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(|e| e.to_string())?
+        .iter()
+        .map(|r| r.get::<String, _>(0))
+        .collect();
+
+    let total: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {target}"))
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    // limit・offset は u64 の数値なので文字列に埋め込んでも安全
+    let sql = format!("SELECT * FROM {target} LIMIT {limit} OFFSET {offset}");
+    let result = run_on(&mut conn, &sql).await?;
+
+    Ok(TablePage {
+        columns,
+        rows: result.rows,
+        total: total.max(0) as u64,
+        offset,
+        limit,
+    })
+}

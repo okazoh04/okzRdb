@@ -30,6 +30,7 @@ pub fn run() {
             list_databases,
             list_tables,
             execute_query,
+            fetch_table_page,
         ])
         .run(tauri::generate_context!())
         .expect("error while running okzRdb");
