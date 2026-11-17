@@ -82,3 +82,9 @@ export interface ObjectCounts {
   triggers: number;
   events: number;
 }
+
+/** サーバーのアカウント（ユーザー@ホスト） */
+export interface UserAccount {
+  user: string;
+  host: string;
+}

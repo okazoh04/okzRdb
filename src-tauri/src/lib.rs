@@ -7,6 +7,7 @@ mod ssh;
 mod state;
 mod storage;
 mod transfer;
+mod users;
 
 use commands::*;
 use state::AppState;
@@ -45,6 +46,8 @@ pub fn run() {
             count_objects,
             show_definition,
             drop_object,
+            list_users,
+            show_grants,
             set_policy,
             insert_row,
             update_row,

@@ -12,6 +12,7 @@ import QueryPad from "./components/QueryPad";
 import Sidebar from "./components/Sidebar";
 import TableView from "./components/TableView";
 import TitleBar, { EDGE, ResizeHandles } from "./components/TitleBar";
+import UsersDialog from "./components/UsersDialog";
 
 // サイドバーの幅（220〜600px）。localStorage に保存する（okzMongo と同じ作り）
 const SIDEBAR_MIN = 220;
@@ -60,6 +61,7 @@ export default function App() {
   const [form, setForm] = useState<FormState>(null);
   const [showAbout, setShowAbout] = useState(false);
   const [showPolicy, setShowPolicy] = useState(false);
+  const [showUsers, setShowUsers] = useState(false);
   const [notice, setNotice] = useState("");
   const [sidebarWidth, setSidebarWidth] = useState(loadSidebarWidth);
 
@@ -171,6 +173,7 @@ export default function App() {
       <TitleBar
         onOpenSettings={() => setShowPolicy(true)}
         onOpenAbout={() => setShowAbout(true)}
+        onOpenUsers={() => setShowUsers(true)}
         breadcrumb={
           activeTab &&
           activeConn && (
@@ -440,6 +443,13 @@ export default function App() {
       )}
       {showAbout && <About onClose={() => setShowAbout(false)} />}
       {showPolicy && <PolicySettings onClose={() => setShowPolicy(false)} />}
+      {showUsers && (
+        <UsersDialog
+          connected={connections.filter((c) => connectedIds.has(c.id))}
+          initialConnectionId={selection?.connectionId ?? activeTab?.connectionId ?? null}
+          onClose={() => setShowUsers(false)}
+        />
+      )}
       <ResizeHandles />
     </div>
   );

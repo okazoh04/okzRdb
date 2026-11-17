@@ -8,6 +8,7 @@ use tauri::State;
 use crate::db::{self, ConnectionConfig, QueryResult};
 use crate::objects::{self, ObjectCounts, ObjectList};
 use crate::policy::{self, Level, Op, Policy};
+use crate::users::{self, UserAccount};
 use crate::ssh;
 use crate::state::AppState;
 use crate::storage;
@@ -319,6 +320,28 @@ pub async fn drop_object(
     enforce(&state, &connection_id, Op::DropObject).await?;
     let pool = get_pool(&state, &connection_id).await?;
     objects::drop_object(&pool, &database, &kind, &name).await
+}
+
+/// サーバーのユーザー一覧（読み取り）
+#[tauri::command]
+pub async fn list_users(
+    state: State<'_, AppState>,
+    connection_id: String,
+) -> Result<Vec<UserAccount>, String> {
+    let pool = get_pool(&state, &connection_id).await?;
+    users::list_users(&pool).await
+}
+
+/// ユーザーの権限（SHOW GRANTS）を読む（読み取り）
+#[tauri::command]
+pub async fn show_grants(
+    state: State<'_, AppState>,
+    connection_id: String,
+    user: String,
+    host: String,
+) -> Result<Vec<String>, String> {
+    let pool = get_pool(&state, &connection_id).await?;
+    users::show_grants(&pool, &user, &host).await
 }
 
 /// SQL を実行する。database を指定すると、その DB を選択してから実行する
