@@ -1,3 +1,4 @@
+import { api } from "./api";
 import type { EnvironmentTier } from "./types";
 
 // okzMongo の環境別ポリシーを MariaDB の操作に合わせたもの。
@@ -111,33 +112,29 @@ export const PERMISSION_LABEL: Record<PermissionLevel, string> = {
   block: "禁止",
 };
 
-// ポリシーは設定画面で変えられる。保存先は localStorage（この PC の中だけ）
-const STORAGE_KEY = "okzrdb-policy";
+// ポリシーの正は Rust 側（policy.json）。ここでは画面の表示と事前の確認に使う写しを持つ。
+// 禁止の判定は必ずバックエンドで行うので、写しがずれても安全側に止まる
+let current: PolicyMatrix = DEFAULT_POLICY;
 
-export function loadPolicy(): PolicyMatrix {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return DEFAULT_POLICY;
-    const parsed = JSON.parse(raw) as Partial<PolicyMatrix>;
-    const merged = {} as PolicyMatrix;
-    for (const env of ENVIRONMENT_TIERS) {
-      merged[env] = { ...DEFAULT_POLICY[env], ...(parsed[env] ?? {}) };
-    }
-    return merged;
-  } catch {
-    return DEFAULT_POLICY;
-  }
+export function currentPolicy(): PolicyMatrix {
+  return current;
 }
 
-export function savePolicy(policy: PolicyMatrix): void {
+export async function loadPolicy(): Promise<PolicyMatrix> {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(policy));
+    current = await api.getPolicy();
   } catch {
-    // 保存できなくても、この回のポリシーは有効
+    // 読めなければ既定値のまま
   }
+  return current;
+}
+
+export async function savePolicy(policy: PolicyMatrix): Promise<void> {
+  await api.setPolicy(policy);
+  current = policy;
 }
 
 /** 現在の設定での権限（設定画面で変えた値を反映する） */
 export function policyLevel(env: EnvironmentTier, op: OperationKey): PermissionLevel {
-  return permissionFor(loadPolicy(), env, op);
+  return permissionFor(current, env, op);
 }

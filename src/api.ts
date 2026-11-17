@@ -2,6 +2,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import type { ConnectionConfig, QueryResult, TablePage, TransferResult } from "./types";
+import type { PolicyMatrix } from "./policy";
 
 export const api = {
   listConnections: () => invoke<ConnectionConfig[]>("list_connections"),
@@ -35,6 +36,8 @@ export const api = {
     invoke<TransferResult>("dump_database", { connectionId, database, path }),
   restoreDatabase: (connectionId: string, database: string, path: string) =>
     invoke<TransferResult>("restore_database", { connectionId, database, path }),
+  getPolicy: () => invoke<PolicyMatrix>("get_policy"),
+  setPolicy: (policy: PolicyMatrix) => invoke<void>("set_policy", { policy }),
   executeQuery: (connectionId: string, database: string | null, sql: string) =>
     invoke<QueryResult>("execute_query", { connectionId, database, sql }),
 };

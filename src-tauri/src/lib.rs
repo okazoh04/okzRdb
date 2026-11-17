@@ -1,6 +1,7 @@
 mod commands;
 mod crypto;
 mod db;
+mod policy;
 mod ssh;
 mod state;
 mod storage;
@@ -19,7 +20,8 @@ pub fn run() {
             std::fs::create_dir_all(&dir)?;
             let key = crypto::load_or_create_key(&dir)?;
             let connections = storage::load(&dir, &key)?;
-            app.manage(AppState::new(dir, key, connections));
+            let policy = policy::load(&dir);
+            app.manage(AppState::new(dir, key, connections, policy));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -37,6 +39,8 @@ pub fn run() {
             import_table,
             dump_database,
             restore_database,
+            get_policy,
+            set_policy,
             insert_row,
             update_row,
             delete_row,

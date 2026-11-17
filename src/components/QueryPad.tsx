@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { api, errorText } from "../api";
-import { ENV_LABEL, OP_LABEL, loadPolicy, permissionFor } from "../policy";
+import { ENV_LABEL, OP_LABEL, policyLevel } from "../policy";
 import type { OperationKey } from "../policy";
 import { sqlOperation } from "../lib/sqlOperation";
 import type { EnvironmentTier, QueryResult } from "../types";
@@ -82,7 +82,7 @@ export default function QueryPad({ connectionId, database, environment, initialQ
       void execute();
       return;
     }
-    const level = permissionFor(loadPolicy(), environment, op);
+    const level = policyLevel(environment, op);
     if (level === "block") {
       setError(`${ENV_LABEL[environment]}環境では「${OP_LABEL[op]}」は禁止されています`);
       return;

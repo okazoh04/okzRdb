@@ -108,7 +108,7 @@ React UI
 **ポリシーの操作キー**: `insertRow` / `updateRow` / `deleteRow` / `dropTable` / `truncateTable` / `importTable` / `restoreDatabase` / `queryWrite` / `queryDdl`。
 `queryDdl` を分けているのは、MariaDB の DDL が暗黙コミットされ、取り消せないため。
 
-**未決定（ポリシーの強制方法）**: 今はフロントエンドだけで判定する（okzMongo と同じ方式）。行の追加・編集・削除は `TableView.tsx` の `guarded()`、クエリパッドは `QueryPad.tsx` の `run()` で判定し、警告は確認ダイアログ、禁止は実行しない。フロント側の判定は迂回できるので、バックエンドでも判定して強制するかを決める必要がある。ポリシーの設定画面はまだなく、`DEFAULT_POLICY` を使っている。
+**ポリシーの強制（v0.9.0 で決定）**: 正は Rust 側の `policy.json`（`policy.rs`）。判定はバックエンドで行い、**「禁止」は必ず止める**。環境は接続 ID からバックエンドが引く（フロントの値は使わない）。対象は `insert_row` / `update_row` / `delete_row` / `import_table` / `restore_database` と、`execute_query` の SQL（`sql_operation` で文の種類を判定）。「警告」は確認ダイアログ（フロント）で扱う。フロントの `policy.ts` は表示と事前確認のための写しで、`loadPolicy()` で起動時に読み、設定画面の保存で `set_policy` に送る。
 
 **行の書き込みの約束**: 主キーで行を特定する。主キーのないテーブルは編集・削除できない（追加は可能）。値は文字列でバインドし、数値列への代入は MariaDB の暗黙変換に任せる。BLOB 列は base64 表示のため、編集すると壊れる。編集フォームで BLOB 列を除外するのは未対応。
 

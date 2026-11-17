@@ -6,6 +6,7 @@ use tokio::sync::Mutex;
 
 use crate::crypto::Key256;
 use crate::db::ConnectionConfig;
+use crate::policy::Policy;
 use crate::ssh::Tunnel;
 
 pub struct AppState {
@@ -17,16 +18,19 @@ pub struct AppState {
     pub connections: Mutex<Vec<ConnectionConfig>>,
     pub data_dir: PathBuf,
     pub key: Key256,
+    /// 環境別の操作ポリシー（バックエンドで判定する）
+    pub policy: Mutex<Policy>,
 }
 
 impl AppState {
-    pub fn new(data_dir: PathBuf, key: Key256, connections: Vec<ConnectionConfig>) -> Self {
+    pub fn new(data_dir: PathBuf, key: Key256, connections: Vec<ConnectionConfig>, policy: Policy) -> Self {
         Self {
             pools: Mutex::new(HashMap::new()),
             tunnels: Mutex::new(HashMap::new()),
             connections: Mutex::new(connections),
             data_dir,
             key,
+            policy: Mutex::new(policy),
         }
     }
 }

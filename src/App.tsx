@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import type { MouseEvent } from "react";
 import { api, errorText } from "./api";
-import { ENV_COLOR } from "./policy";
+import { ENV_COLOR, loadPolicy } from "./policy";
 import type { ConnectionConfig, Selection } from "./types";
 import About from "./components/About";
 import ConnectionForm from "./components/ConnectionForm";
@@ -112,6 +112,7 @@ export default function App() {
 
   useEffect(() => {
     void reload();
+    void loadPolicy();
   }, [reload]);
 
   const markConnected = (id: string) => setConnectedIds((s) => new Set(s).add(id));

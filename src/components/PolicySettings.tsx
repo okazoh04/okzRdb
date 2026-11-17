@@ -7,7 +7,7 @@ import {
   OP_LABEL,
   PERMISSION_LABEL,
   PERMISSION_LEVELS,
-  loadPolicy,
+  currentPolicy,
   savePolicy,
 } from "../policy";
 import type { OperationKey, PermissionLevel, PolicyMatrix } from "../policy";
@@ -21,14 +21,20 @@ const LEVEL_COLOR: Record<PermissionLevel, string> = {
 
 // 環境 × 操作の権限を変える画面（okzMongo のポリシー設定と同じ作り）
 export default function PolicySettings({ onClose }: { onClose: () => void }) {
-  const [draft, setDraft] = useState<PolicyMatrix>(() => loadPolicy());
+  const [draft, setDraft] = useState<PolicyMatrix>(() => currentPolicy());
+  const [error, setError] = useState<string | null>(null);
 
   const setCell = (env: EnvironmentTier, op: OperationKey, level: PermissionLevel) =>
     setDraft((prev) => ({ ...prev, [env]: { ...prev[env], [op]: level } }));
 
-  const handleSave = () => {
-    savePolicy(draft);
-    onClose();
+  // 保存はバックエンドへ。以後の判定（禁止）はそちらで行う
+  const handleSave = async () => {
+    try {
+      await savePolicy(draft);
+      onClose();
+    } catch (e) {
+      setError(typeof e === "string" ? e : String(e));
+    }
   };
 
   const cell: React.CSSProperties = { padding: "6px 8px", textAlign: "center" };
@@ -81,6 +87,7 @@ export default function PolicySettings({ onClose }: { onClose: () => void }) {
           </tbody>
         </table>
 
+        {error && <div className="form-error">{error}</div>}
         <div className="modal-actions">
           <span className="spacer" />
           <button onClick={onClose}>キャンセル</button>

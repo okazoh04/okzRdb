@@ -6,11 +6,46 @@ use sqlx::MySqlPool;
 use tauri::State;
 
 use crate::db::{self, ConnectionConfig, QueryResult};
+use crate::policy::{self, Level, Op, Policy};
 use crate::ssh;
 use crate::state::AppState;
 use crate::storage;
 use crate::transfer::{self, TransferResult};
 use std::path::PathBuf;
+
+/// 操作が「禁止」なら止める。環境は接続 ID からバックエンドが引く（フロントの値は使わない）
+async fn enforce(state: &AppState, connection_id: &str, op: Op) -> Result<(), String> {
+    let environment = state
+        .connections
+        .lock()
+        .await
+        .iter()
+        .find(|c| c.id == connection_id)
+        .map(|c| c.environment.clone())
+        .ok_or_else(|| format!("接続 {connection_id} が見つかりません"))?;
+    let level = state.policy.lock().await.level(&environment, op);
+    if level == Level::Block {
+        return Err(format!(
+            "{}環境では「{}」は禁止されています",
+            policy::env_label(&environment),
+            op.label()
+        ));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn get_policy(state: State<'_, AppState>) -> Result<Policy, String> {
+    Ok(state.policy.lock().await.clone())
+}
+
+/// ポリシーを保存する。以後の判定はこの値で行う
+#[tauri::command]
+pub async fn set_policy(state: State<'_, AppState>, policy: Policy) -> Result<(), String> {
+    policy::save(&state.data_dir, &policy)?;
+    *state.policy.lock().await = policy;
+    Ok(())
+}
 
 fn not_connected(id: &str) -> String {
     format!("接続 {id} は開かれていません")
@@ -147,6 +182,7 @@ pub async fn insert_row(
     table: String,
     values: BTreeMap<String, Option<String>>,
 ) -> Result<u64, String> {
+    enforce(&state, &connection_id, Op::InsertRow).await?;
     let pool = get_pool(&state, &connection_id).await?;
     db::insert_row(&pool, &database, &table, &values).await
 }
@@ -161,6 +197,7 @@ pub async fn update_row(
     key: BTreeMap<String, Option<String>>,
     values: BTreeMap<String, Option<String>>,
 ) -> Result<u64, String> {
+    enforce(&state, &connection_id, Op::UpdateRow).await?;
     let pool = get_pool(&state, &connection_id).await?;
     db::update_row(&pool, &database, &table, &key, &values).await
 }
@@ -174,6 +211,7 @@ pub async fn delete_row(
     table: String,
     key: BTreeMap<String, Option<String>>,
 ) -> Result<u64, String> {
+    enforce(&state, &connection_id, Op::DeleteRow).await?;
     let pool = get_pool(&state, &connection_id).await?;
     let n = db::delete_row(&pool, &database, &table, &key).await?;
     if n == 0 {
@@ -204,6 +242,7 @@ pub async fn import_table(
     table: String,
     path: String,
 ) -> Result<TransferResult, String> {
+    enforce(&state, &connection_id, Op::ImportTable).await?;
     let pool = get_pool(&state, &connection_id).await?;
     transfer::import_table(&pool, &database, &table, &PathBuf::from(path)).await
 }
@@ -228,6 +267,7 @@ pub async fn restore_database(
     database: String,
     path: String,
 ) -> Result<TransferResult, String> {
+    enforce(&state, &connection_id, Op::RestoreDatabase).await?;
     let pool = get_pool(&state, &connection_id).await?;
     transfer::restore_database(&pool, &database, &PathBuf::from(path)).await
 }
@@ -240,6 +280,9 @@ pub async fn execute_query(
     database: Option<String>,
     sql: String,
 ) -> Result<QueryResult, String> {
+    if let Some(op) = policy::sql_operation(&sql) {
+        enforce(&state, &connection_id, op).await?;
+    }
     let pool = get_pool(&state, &connection_id).await?;
     db::execute(&pool, database.as_deref(), &sql).await
 }
