@@ -25,6 +25,7 @@ pub enum Op {
     QueryWrite,
     QueryDdl,
     DropObject,
+    AccountChange,
 }
 
 impl Op {
@@ -38,6 +39,7 @@ impl Op {
             Op::QueryWrite => "クエリでの書き込み",
             Op::QueryDdl => "クエリでの DDL",
             Op::DropObject => "オブジェクトの削除",
+            Op::AccountChange => "アカウントの変更",
         }
     }
 }
@@ -55,6 +57,7 @@ pub struct OpLevels {
     pub query_write: Level,
     pub query_ddl: Level,
     pub drop_object: Level,
+    pub account_change: Level,
 }
 
 /// 環境ごとの権限。フロントの PolicyMatrix と同じ形（camelCase）で読み書きする
@@ -81,6 +84,7 @@ impl Default for Policy {
                 query_write: Warn,
                 query_ddl: Block,
                 drop_object: Block,
+                account_change: Block,
             },
             staging: OpLevels {
                 insert_row: Allow,
@@ -93,6 +97,7 @@ impl Default for Policy {
                 query_write: Allow,
                 query_ddl: Warn,
                 drop_object: Warn,
+                account_change: Warn,
             },
             development: OpLevels {
                 insert_row: Allow,
@@ -105,6 +110,7 @@ impl Default for Policy {
                 query_write: Allow,
                 query_ddl: Allow,
                 drop_object: Allow,
+                account_change: Allow,
             },
         }
     }
@@ -127,6 +133,7 @@ impl Policy {
             Op::QueryWrite => levels.query_write,
             Op::QueryDdl => levels.query_ddl,
             Op::DropObject => levels.drop_object,
+            Op::AccountChange => levels.account_change,
         }
     }
 }

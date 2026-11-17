@@ -344,6 +344,61 @@ pub async fn show_grants(
     users::show_grants(&pool, &user, &host).await
 }
 
+/// アカウントを作る（ポリシーの「アカウントの変更」で判定）
+#[tauri::command]
+pub async fn create_user(
+    state: State<'_, AppState>,
+    connection_id: String,
+    user: String,
+    host: String,
+    password: Option<String>,
+) -> Result<(), String> {
+    enforce(&state, &connection_id, Op::AccountChange).await?;
+    let pool = get_pool(&state, &connection_id).await?;
+    users::create_user(&pool, &user, &host, password.as_deref()).await
+}
+
+#[tauri::command]
+pub async fn drop_user(
+    state: State<'_, AppState>,
+    connection_id: String,
+    user: String,
+    host: String,
+) -> Result<(), String> {
+    enforce(&state, &connection_id, Op::AccountChange).await?;
+    let pool = get_pool(&state, &connection_id).await?;
+    users::drop_user(&pool, &user, &host).await
+}
+
+#[tauri::command]
+pub async fn grant_privileges(
+    state: State<'_, AppState>,
+    connection_id: String,
+    user: String,
+    host: String,
+    privileges: Vec<String>,
+    object: String,
+    with_grant_option: bool,
+) -> Result<(), String> {
+    enforce(&state, &connection_id, Op::AccountChange).await?;
+    let pool = get_pool(&state, &connection_id).await?;
+    users::grant(&pool, &user, &host, &privileges, &object, with_grant_option).await
+}
+
+#[tauri::command]
+pub async fn revoke_privileges(
+    state: State<'_, AppState>,
+    connection_id: String,
+    user: String,
+    host: String,
+    privileges: Vec<String>,
+    object: String,
+) -> Result<(), String> {
+    enforce(&state, &connection_id, Op::AccountChange).await?;
+    let pool = get_pool(&state, &connection_id).await?;
+    users::revoke(&pool, &user, &host, &privileges, &object).await
+}
+
 /// SQL を実行する。database を指定すると、その DB を選択してから実行する
 #[tauri::command]
 pub async fn execute_query(

@@ -47,6 +47,20 @@ export const api = {
   listUsers: (connectionId: string) => invoke<UserAccount[]>("list_users", { connectionId }),
   showGrants: (connectionId: string, user: string, host: string) =>
     invoke<string[]>("show_grants", { connectionId, user, host }),
+  createUser: (connectionId: string, user: string, host: string, password: string | null) =>
+    invoke<void>("create_user", { connectionId, user, host, password }),
+  dropUser: (connectionId: string, user: string, host: string) =>
+    invoke<void>("drop_user", { connectionId, user, host }),
+  grantPrivileges: (
+    connectionId: string,
+    user: string,
+    host: string,
+    privileges: string[],
+    object: string,
+    withGrantOption: boolean,
+  ) => invoke<void>("grant_privileges", { connectionId, user, host, privileges, object, withGrantOption }),
+  revokePrivileges: (connectionId: string, user: string, host: string, privileges: string[], object: string) =>
+    invoke<void>("revoke_privileges", { connectionId, user, host, privileges, object }),
   getPolicy: () => invoke<PolicyMatrix>("get_policy"),
   setPolicy: (policy: PolicyMatrix) => invoke<void>("set_policy", { policy }),
   executeQuery: (connectionId: string, database: string | null, sql: string) =>
