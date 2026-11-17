@@ -44,6 +44,7 @@ pub fn run() {
             list_objects,
             count_objects,
             show_definition,
+            drop_object,
             set_policy,
             insert_row,
             update_row,

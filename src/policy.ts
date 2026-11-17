@@ -16,7 +16,8 @@ export type OperationKey =
   | "importTable"
   | "restoreDatabase"
   | "queryWrite"
-  | "queryDdl";
+  | "queryDdl"
+  | "dropObject";
 
 export type PolicyMatrix = Record<EnvironmentTier, Record<OperationKey, PermissionLevel>>;
 
@@ -32,6 +33,7 @@ export const OPERATION_KEYS: OperationKey[] = [
   "restoreDatabase",
   "queryWrite",
   "queryDdl",
+  "dropObject",
 ];
 
 export const DEFAULT_POLICY: PolicyMatrix = {
@@ -45,6 +47,7 @@ export const DEFAULT_POLICY: PolicyMatrix = {
     restoreDatabase: "block",
     queryWrite: "warn",
     queryDdl: "block",
+    dropObject: "block",
   },
   staging: {
     insertRow: "allow",
@@ -56,6 +59,7 @@ export const DEFAULT_POLICY: PolicyMatrix = {
     restoreDatabase: "warn",
     queryWrite: "allow",
     queryDdl: "warn",
+    dropObject: "warn",
   },
   development: {
     insertRow: "allow",
@@ -67,6 +71,7 @@ export const DEFAULT_POLICY: PolicyMatrix = {
     restoreDatabase: "allow",
     queryWrite: "allow",
     queryDdl: "allow",
+    dropObject: "allow",
   },
 };
 
@@ -104,6 +109,7 @@ export const OP_LABEL: Record<OperationKey, string> = {
   restoreDatabase: "DB リストア",
   queryWrite: "クエリでの書き込み",
   queryDdl: "クエリでの DDL",
+  dropObject: "オブジェクトの削除",
 };
 
 export const PERMISSION_LABEL: Record<PermissionLevel, string> = {

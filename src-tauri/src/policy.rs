@@ -24,6 +24,7 @@ pub enum Op {
     RestoreDatabase,
     QueryWrite,
     QueryDdl,
+    DropObject,
 }
 
 impl Op {
@@ -36,6 +37,7 @@ impl Op {
             Op::RestoreDatabase => "DB リストア",
             Op::QueryWrite => "クエリでの書き込み",
             Op::QueryDdl => "クエリでの DDL",
+            Op::DropObject => "オブジェクトの削除",
         }
     }
 }
@@ -52,6 +54,7 @@ pub struct OpLevels {
     pub restore_database: Level,
     pub query_write: Level,
     pub query_ddl: Level,
+    pub drop_object: Level,
 }
 
 /// 環境ごとの権限。フロントの PolicyMatrix と同じ形（camelCase）で読み書きする
@@ -77,6 +80,7 @@ impl Default for Policy {
                 restore_database: Block,
                 query_write: Warn,
                 query_ddl: Block,
+                drop_object: Block,
             },
             staging: OpLevels {
                 insert_row: Allow,
@@ -88,6 +92,7 @@ impl Default for Policy {
                 restore_database: Warn,
                 query_write: Allow,
                 query_ddl: Warn,
+                drop_object: Warn,
             },
             development: OpLevels {
                 insert_row: Allow,
@@ -99,6 +104,7 @@ impl Default for Policy {
                 restore_database: Allow,
                 query_write: Allow,
                 query_ddl: Allow,
+                drop_object: Allow,
             },
         }
     }
@@ -120,18 +126,39 @@ impl Policy {
             Op::RestoreDatabase => levels.restore_database,
             Op::QueryWrite => levels.query_write,
             Op::QueryDdl => levels.query_ddl,
+            Op::DropObject => levels.drop_object,
         }
     }
 }
 
 const FILE_NAME: &str = "policy.json";
 
-/// データフォルダの policy.json を読む。無い・壊れている場合は既定値
+/// データフォルダの policy.json を読む。無い・壊れている場合は既定値。
+/// 古い版の設定に無い項目（新しく増えた操作など）は既定値で補う
 pub fn load(dir: &Path) -> Policy {
-    fs::read_to_string(dir.join(FILE_NAME))
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_default()
+    let Ok(text) = fs::read_to_string(dir.join(FILE_NAME)) else {
+        return Policy::default();
+    };
+    let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return Policy::default();
+    };
+    let defaults = serde_json::to_value(Policy::default()).unwrap_or_default();
+    fill_missing(&mut value, &defaults);
+    serde_json::from_value(value).unwrap_or_default()
+}
+
+/// 値に無い項目を、既定値の木から補う
+fn fill_missing(v: &mut serde_json::Value, d: &serde_json::Value) {
+    if let (serde_json::Value::Object(vo), serde_json::Value::Object(dob)) = (v, d) {
+        for (k, dv) in dob {
+            match vo.get_mut(k) {
+                Some(inner) => fill_missing(inner, dv),
+                None => {
+                    vo.insert(k.clone(), dv.clone());
+                }
+            }
+        }
+    }
 }
 
 pub fn save(dir: &Path, policy: &Policy) -> Result<(), String> {
@@ -252,5 +279,24 @@ mod tests {
         assert_eq!(p.level("production", Op::QueryDdl), Level::Block);
         assert_eq!(p.level("development", Op::QueryDdl), Level::Allow);
         assert_eq!(p.level("unknown", Op::ImportTable), Level::Block);
+    }
+
+    #[test]
+    fn old_policy_file_is_filled_with_defaults() {
+        // 項目 dropObject を持たない古い policy.json でも、他の設定は読み、足りない項目は既定値になる
+        let dir = std::env::temp_dir().join(format!("okzrdb-policy-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let mut old = serde_json::to_value(Policy::default()).unwrap();
+        for env in ["production", "staging", "development"] {
+            old[env].as_object_mut().unwrap().remove("dropObject");
+        }
+        old["staging"]["insertRow"] = serde_json::json!("block");
+        fs::write(dir.join(FILE_NAME), old.to_string()).unwrap();
+
+        let loaded = load(&dir);
+        assert_eq!(loaded.level("staging", Op::InsertRow), Level::Block);
+        assert_eq!(loaded.level("production", Op::DropObject), Level::Block);
+        assert_eq!(loaded.level("development", Op::DropObject), Level::Allow);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

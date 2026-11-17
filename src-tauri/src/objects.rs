@@ -129,3 +129,26 @@ pub async fn show_definition(
         .map_err(es)?;
     row.try_get::<String, _>(column).map_err(es)
 }
+
+/// オブジェクトを削除する。kind は show_definition と同じ。名前は DB を付けて指定する
+pub async fn drop_object(
+    pool: &MySqlPool,
+    database: &str,
+    kind: &str,
+    name: &str,
+) -> Result<(), String> {
+    let keyword = match kind {
+        "view" => "VIEW",
+        "procedure" => "PROCEDURE",
+        "function" => "FUNCTION",
+        "trigger" => "TRIGGER",
+        "event" => "EVENT",
+        _ => return Err(format!("未知の種類です: {kind}")),
+    };
+    let target = format!("{}.{}", quote_ident(database), quote_ident(name));
+    sqlx::query(&format!("DROP {keyword} {target}"))
+        .execute(pool)
+        .await
+        .map_err(es)?;
+    Ok(())
+}

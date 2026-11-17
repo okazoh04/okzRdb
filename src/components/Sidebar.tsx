@@ -47,7 +47,15 @@ function countsText(c?: ObjectCounts): string {
 }
 
 // 詳細モードで、テーブルの下に並べるテーブル以外のオブジェクト（読み取り専用。クリックで定義を表示）
-function ObjectGroups({ list, onShow }: { list: ObjectList; onShow: (kind: string, name: string) => void }) {
+function ObjectGroups({
+  list,
+  onShow,
+  onDrop,
+}: {
+  list: ObjectList;
+  onShow: (kind: string, name: string) => void;
+  onDrop: (kind: string, name: string) => void;
+}) {
   const groups: { label: string; items: { name: string; kind: string }[] }[] = [
     { label: "ビュー", items: list.views.map((name) => ({ name, kind: "view" })) },
     {
@@ -72,19 +80,31 @@ function ObjectGroups({ list, onShow }: { list: ObjectList; onShow: (kind: strin
             {g.items.map((it) => (
               <div
                 key={`${it.kind}/${it.name}`}
-                onClick={() => onShow(it.kind, it.name)}
-                title="定義を表示（読み取り専用）"
-                style={{
-                  padding: "2px 6px",
-                  cursor: "pointer",
-                  fontSize: 12,
-                  color: "var(--text-sub)",
-                  overflow: "hidden",
-                  textOverflow: "ellipsis",
-                  whiteSpace: "nowrap",
-                }}
+                style={{ display: "flex", alignItems: "center", gap: 4, padding: "2px 6px 2px 6px" }}
               >
-                {it.name}
+                <span
+                  onClick={() => onShow(it.kind, it.name)}
+                  title="定義を表示（読み取り専用）"
+                  style={{
+                    flex: 1,
+                    minWidth: 0,
+                    cursor: "pointer",
+                    fontSize: 12,
+                    color: "var(--text-sub)",
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  {it.name}
+                </span>
+                <button
+                  onClick={() => onDrop(it.kind, it.name)}
+                  title="削除（ポリシーで判定）"
+                  style={{ fontSize: 11, padding: "0 5px", background: "none", opacity: 0.6, color: "var(--red)" }}
+                >
+                  ✕
+                </button>
               </div>
             ))}
           </div>
@@ -121,6 +141,12 @@ export default function Sidebar({
   const [counts, setCounts] = useState<Record<string, Record<string, ObjectCounts>>>({});
   const [objs, setObjs] = useState<Record<string, ObjectList>>({});
   const [defView, setDefView] = useState<{ title: string; text: string } | null>(null);
+  const [pendingDrop, setPendingDrop] = useState<{
+    conn: ConnectionConfig;
+    db: string;
+    kind: string;
+    name: string;
+  } | null>(null);
 
   const setMode = (m: TreeMode) => {
     setModeState(m);
@@ -210,6 +236,38 @@ export default function Sidebar({
       setDefView({ title, text });
     } catch (e) {
       setDefView({ title, text: `定義を読めませんでした: ${errorText(e)}` });
+    }
+  }
+
+  // テーブル以外のオブジェクトを削除する。ポリシーの「オブジェクトの削除」で判定する
+  function startDropObject(c: ConnectionConfig, db: string, kind: string, name: string) {
+    const level = policyLevel(c.environment, "dropObject");
+    if (level === "block") {
+      onNotice(`${ENV_LABEL[c.environment]}環境では「オブジェクトの削除」は禁止されています`, false);
+      return;
+    }
+    const target = { conn: c, db, kind, name };
+    if (level === "warn") {
+      setPendingDrop(target);
+      return;
+    }
+    void runDropObject(target);
+  }
+
+  async function runDropObject(t: { conn: ConnectionConfig; db: string; kind: string; name: string }) {
+    const key = dbKey(t.conn.id, t.db);
+    try {
+      await api.dropObject(t.conn.id, t.db, t.kind, t.name);
+      onNotice(`${t.db}.${t.name} を削除しました`, true);
+      // 一覧と件数を読み直す
+      const [o, cnt] = await Promise.all([
+        api.listObjects(t.conn.id, t.db),
+        api.countObjects(t.conn.id),
+      ]);
+      setObjs((x) => ({ ...x, [key]: o }));
+      setCounts((x) => ({ ...x, [t.conn.id]: cnt }));
+    } catch (e) {
+      onNotice(`削除に失敗しました: ${errorText(e)}`, false);
     }
   }
 
@@ -460,6 +518,7 @@ export default function Sidebar({
                             <ObjectGroups
                               list={objs[key]}
                               onShow={(kind, name) => void showDefinition(c.id, db, kind, name)}
+                              onDrop={(kind, name) => startDropObject(c, db, kind, name)}
                             />
                           )}
                           {(tables[key] ?? []).map((t) => {
@@ -494,6 +553,21 @@ export default function Sidebar({
           );
         })}
       </div>
+
+      {pendingDrop && (
+        <ConfirmDialog
+          title="オブジェクトの削除"
+          message={`${pendingDrop.db}.${pendingDrop.name} を削除します。元に戻せません。`}
+          environment={pendingDrop.conn.environment}
+          danger
+          onCancel={() => setPendingDrop(null)}
+          onConfirm={() => {
+            const t = pendingDrop;
+            setPendingDrop(null);
+            void runDropObject(t);
+          }}
+        />
+      )}
 
       {defView && (
         <div className="modal-overlay" onClick={() => setDefView(null)}>

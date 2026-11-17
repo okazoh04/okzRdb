@@ -307,6 +307,20 @@ pub async fn show_definition(
     objects::show_definition(&pool, &database, &kind, &name).await
 }
 
+/// オブジェクト（ビュー・ルーチン・トリガー・イベント）を削除する。ポリシーの「オブジェクトの削除」で判定する
+#[tauri::command]
+pub async fn drop_object(
+    state: State<'_, AppState>,
+    connection_id: String,
+    database: String,
+    kind: String,
+    name: String,
+) -> Result<(), String> {
+    enforce(&state, &connection_id, Op::DropObject).await?;
+    let pool = get_pool(&state, &connection_id).await?;
+    objects::drop_object(&pool, &database, &kind, &name).await
+}
+
 /// SQL を実行する。database を指定すると、その DB を選択してから実行する
 #[tauri::command]
 pub async fn execute_query(

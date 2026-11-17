@@ -42,6 +42,8 @@ export const api = {
     invoke<Record<string, ObjectCounts>>("count_objects", { connectionId }),
   showDefinition: (connectionId: string, database: string, kind: string, name: string) =>
     invoke<string>("show_definition", { connectionId, database, kind, name }),
+  dropObject: (connectionId: string, database: string, kind: string, name: string) =>
+    invoke<void>("drop_object", { connectionId, database, kind, name }),
   getPolicy: () => invoke<PolicyMatrix>("get_policy"),
   setPolicy: (policy: PolicyMatrix) => invoke<void>("set_policy", { policy }),
   executeQuery: (connectionId: string, database: string | null, sql: string) =>
