@@ -13,6 +13,10 @@ use crate::ssh::SshConfig;
 
 /// 画面に返す行数の上限（超えた分は切り捨て、truncated を立てる）
 pub const MAX_ROWS: usize = 5000;
+/// 結果の値の合計サイズの上限（超えたら打ち切る。1 行が巨大な BLOB・TEXT でもメモリを抑える）
+const MAX_RESULT_BYTES: usize = 16 * 1024 * 1024;
+/// テーブル表示で、長い文字列・バイナリをサーバー側で切り詰める文字数・バイト数
+pub const DISPLAY_LIMIT: usize = 1000;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -127,7 +131,12 @@ pub async fn execute(
             .await
             .map_err(|e| e.to_string())?;
     }
-    run_on(&mut conn, sql).await
+    let result = run_on(&mut conn, sql).await?;
+    // 途中で読むのをやめた接続には未読の結果が残るため、プールに戻さず閉じる
+    if result.truncated {
+        let _ = conn.detach();
+    }
+    Ok(result)
 }
 
 async fn run_on(conn: &mut MySqlConnection, sql: &str) -> Result<QueryResult, String> {
@@ -136,6 +145,7 @@ async fn run_on(conn: &mut MySqlConnection, sql: &str) -> Result<QueryResult, St
     let mut rows: Vec<Vec<serde_json::Value>> = Vec::new();
     let mut affected: Option<u64> = None;
     let mut truncated = false;
+    let mut bytes = 0usize;
 
     let mut stream = sqlx::raw_sql(sql).fetch_many(&mut *conn);
     while let Some(item) = stream.try_next().await.map_err(|e| e.to_string())? {
@@ -149,15 +159,15 @@ async fn run_on(conn: &mut MySqlConnection, sql: &str) -> Result<QueryResult, St
                     columns = row.columns().iter().map(|c| c.name().to_string()).collect();
                 }
                 affected = None;
-                if rows.len() >= MAX_ROWS {
+                // 行数か合計サイズの上限に達したら、残りは読まずに止める
+                if rows.len() >= MAX_ROWS || bytes >= MAX_RESULT_BYTES {
                     truncated = true;
-                    continue;
+                    break;
                 }
-                rows.push(
-                    (0..row.len())
-                        .map(|i| decode_cell(&row, i))
-                        .collect(),
-                );
+                let cells: Vec<serde_json::Value> =
+                    (0..row.len()).map(|i| decode_cell(&row, i)).collect();
+                bytes += cells.iter().map(approx_size).sum::<usize>();
+                rows.push(cells);
             }
         }
     }
@@ -170,6 +180,14 @@ async fn run_on(conn: &mut MySqlConnection, sql: &str) -> Result<QueryResult, St
         elapsed_ms: started.elapsed().as_millis(),
         truncated,
     })
+}
+
+/// 1 セルの大きさの概算（文字列はバイト数、それ以外は固定値）
+fn approx_size(v: &serde_json::Value) -> usize {
+    match v {
+        serde_json::Value::String(s) => s.len(),
+        _ => 8,
+    }
 }
 
 /// 1 セルを JSON 値に写す。型名で振り分け、読めない型は文字列 → base64 の順に退避する
@@ -251,13 +269,15 @@ pub async fn fetch_table_page(
     let target = format!("{}.{}", quote_ident(database), quote_ident(table));
     let mut conn = pool.acquire().await.map_err(|e| e.to_string())?;
 
-    let columns: Vec<String> = sqlx::query(&format!("SHOW COLUMNS FROM {target}"))
+    // 列名と型（SHOW COLUMNS の Field と Type）
+    let defs: Vec<(String, String)> = sqlx::query(&format!("SHOW COLUMNS FROM {target}"))
         .fetch_all(&mut *conn)
         .await
         .map_err(|e| e.to_string())?
         .iter()
-        .map(|r| r.get::<String, _>(0))
+        .map(|r| (r.get::<String, _>(0), r.get::<String, _>(1)))
         .collect();
+    let columns: Vec<String> = defs.iter().map(|(n, _)| n.clone()).collect();
 
     let total: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {target}"))
         .fetch_one(&mut *conn)
@@ -266,8 +286,20 @@ pub async fn fetch_table_page(
 
     let primary_key = primary_key(&mut conn, database, table).await?;
 
+    // 長い文字列・バイナリは先頭だけをサーバー側で返す（表示用）。主キーの列は切り詰めない（行を指せなくなるため）
+    let select_list = defs
+        .iter()
+        .map(|(name, ty)| {
+            if primary_key.contains(name) {
+                quote_ident(name)
+            } else {
+                display_expr(name, ty)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
     // limit・offset は u64 の数値なので文字列に埋め込んでも安全
-    let sql = format!("SELECT * FROM {target} LIMIT {limit} OFFSET {offset}");
+    let sql = format!("SELECT {select_list} FROM {target} LIMIT {limit} OFFSET {offset}");
     let result = run_on(&mut conn, &sql).await?;
 
     Ok(TablePage {
@@ -383,4 +415,18 @@ fn where_clause(key: &BTreeMap<String, Option<String>>) -> (String, Vec<Option<S
         .collect::<Vec<_>>()
         .join(" AND ");
     (wh, key.values().cloned().collect())
+}
+
+/// 表示用の列式。長い値は長さだけを示し、短い値はそのまま返す（バイナリは base64 の文字列にする）
+fn display_expr(name: &str, ty: &str) -> String {
+    let c = quote_ident(name);
+    let t = ty.to_ascii_lowercase();
+    let body = if t.contains("blob") || t.contains("binary") || t.starts_with("bit") {
+        format!("IF(LENGTH({c}) > {DISPLAY_LIMIT}, CONCAT('<', LENGTH({c}), ' bytes>'), TO_BASE64({c}))")
+    } else if t.contains("char") || t.contains("text") || t.contains("json") || t.contains("enum") || t.contains("set(") {
+        format!("IF(CHAR_LENGTH({c}) > {DISPLAY_LIMIT}, CONCAT(LEFT({c}, {DISPLAY_LIMIT}), '…'), {c})")
+    } else {
+        return c;
+    };
+    format!("{body} AS {c}")
 }

@@ -16,6 +16,8 @@ type Props = {
   onLog: (entry: QueryLogEntry) => void;
 };
 
+const LOG_QUERY_CHARS = 2000;
+
 type Shown =
   | { kind: "rows"; result: QueryResult }
   | { kind: "message"; ok: boolean; text: string }
@@ -63,7 +65,8 @@ export default function QueryPad({ connectionId, database, environment, initialQ
       ts: Date.now(),
       connectionId,
       database,
-      query: sql,
+      // 履歴には先頭だけを残す（大きな INSERT を貼り付けても、履歴がメモリを食わないように）
+      query: sql.length > LOG_QUERY_CHARS ? `${sql.slice(0, LOG_QUERY_CHARS)}…（全 ${sql.length} 文字）` : sql,
       durationMs: ms,
       ok,
       detail,

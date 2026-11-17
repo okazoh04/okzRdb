@@ -28,6 +28,13 @@ export default function RowEditor({ mode, columns, primaryKey, initial, onSubmit
   const update = (i: number, patch: Partial<Field>) =>
     setFields((fs) => fs.map((f, j) => (j === i ? { ...f, ...patch, touched: true } : f)));
 
+  // テーブル表示で切り詰めた値（先頭だけ）は、編集すると元の全体を壊すので触れないようにする
+  const truncatedAt = (i: number): boolean => {
+    const v = initial ? initial[i] : null;
+    if (typeof v !== "string") return false;
+    return /^<\d+ bytes>$/.test(v) || (v.endsWith("…") && [...v].length === 1001);
+  };
+
   function collect(): Record<string, string | null> {
     const out: Record<string, string | null> = {};
     columns.forEach((col, i) => {
@@ -37,7 +44,7 @@ export default function RowEditor({ mode, columns, primaryKey, initial, onSubmit
         out[col] = f.isNull ? null : f.value;
         return;
       }
-      if (primaryKey.includes(col)) return;
+      if (primaryKey.includes(col) || truncatedAt(i)) return;
       const original = initial ? initial[i] : null;
       const next = f.isNull ? null : f.value;
       const before = original === null || original === undefined ? null : String(original);
@@ -63,7 +70,8 @@ export default function RowEditor({ mode, columns, primaryKey, initial, onSubmit
                 </span>
                 <input
                   value={f.isNull ? "" : f.value}
-                  disabled={f.isNull || (mode === "update" && isKey)}
+                  disabled={f.isNull || (mode === "update" && (isKey || truncatedAt(i)))}
+                  title={mode === "update" && truncatedAt(i) ? "長い値のため、ここでは編集できません" : undefined}
                   placeholder={f.isNull ? "NULL" : mode === "insert" ? "（未入力なら既定値）" : ""}
                   onChange={(e) => update(i, { value: e.target.value, isNull: false })}
                 />
