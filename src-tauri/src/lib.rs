@@ -1,6 +1,7 @@
 mod commands;
 mod crypto;
 mod db;
+mod objects;
 mod policy;
 mod ssh;
 mod state;
@@ -40,6 +41,9 @@ pub fn run() {
             dump_database,
             restore_database,
             get_policy,
+            list_objects,
+            count_objects,
+            show_definition,
             set_policy,
             insert_row,
             update_row,

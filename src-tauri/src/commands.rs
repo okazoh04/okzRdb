@@ -6,6 +6,7 @@ use sqlx::MySqlPool;
 use tauri::State;
 
 use crate::db::{self, ConnectionConfig, QueryResult};
+use crate::objects::{self, ObjectCounts, ObjectList};
 use crate::policy::{self, Level, Op, Policy};
 use crate::ssh;
 use crate::state::AppState;
@@ -270,6 +271,40 @@ pub async fn restore_database(
     enforce(&state, &connection_id, Op::RestoreDatabase).await?;
     let pool = get_pool(&state, &connection_id).await?;
     transfer::restore_database(&pool, &database, &PathBuf::from(path)).await
+}
+
+/// DB 内のビュー・ルーチン・トリガー・イベントの一覧（読み取り）
+#[tauri::command]
+pub async fn list_objects(
+    state: State<'_, AppState>,
+    connection_id: String,
+    database: String,
+) -> Result<ObjectList, String> {
+    let pool = get_pool(&state, &connection_id).await?;
+    objects::list_objects(&pool, &database).await
+}
+
+/// 全 DB のオブジェクト件数（読み取り）
+#[tauri::command]
+pub async fn count_objects(
+    state: State<'_, AppState>,
+    connection_id: String,
+) -> Result<BTreeMap<String, ObjectCounts>, String> {
+    let pool = get_pool(&state, &connection_id).await?;
+    objects::count_objects(&pool).await
+}
+
+/// オブジェクトの定義（SHOW CREATE）を読む（読み取り）
+#[tauri::command]
+pub async fn show_definition(
+    state: State<'_, AppState>,
+    connection_id: String,
+    database: String,
+    kind: String,
+    name: String,
+) -> Result<String, String> {
+    let pool = get_pool(&state, &connection_id).await?;
+    objects::show_definition(&pool, &database, &kind, &name).await
 }
 
 /// SQL を実行する。database を指定すると、その DB を選択してから実行する

@@ -1,7 +1,7 @@
 // Rust 側コマンドの薄いラッパー。エラーは Rust の Err(String) がそのまま文字列で届く
 
 import { invoke } from "@tauri-apps/api/core";
-import type { ConnectionConfig, QueryResult, TablePage, TransferResult } from "./types";
+import type { ConnectionConfig, ObjectCounts, ObjectList, QueryResult, TablePage, TransferResult } from "./types";
 import type { PolicyMatrix } from "./policy";
 
 export const api = {
@@ -36,6 +36,12 @@ export const api = {
     invoke<TransferResult>("dump_database", { connectionId, database, path }),
   restoreDatabase: (connectionId: string, database: string, path: string) =>
     invoke<TransferResult>("restore_database", { connectionId, database, path }),
+  listObjects: (connectionId: string, database: string) =>
+    invoke<ObjectList>("list_objects", { connectionId, database }),
+  countObjects: (connectionId: string) =>
+    invoke<Record<string, ObjectCounts>>("count_objects", { connectionId }),
+  showDefinition: (connectionId: string, database: string, kind: string, name: string) =>
+    invoke<string>("show_definition", { connectionId, database, kind, name }),
   getPolicy: () => invoke<PolicyMatrix>("get_policy"),
   setPolicy: (policy: PolicyMatrix) => invoke<void>("set_policy", { policy }),
   executeQuery: (connectionId: string, database: string | null, sql: string) =>

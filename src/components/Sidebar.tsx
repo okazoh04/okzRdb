@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { api, errorText } from "../api";
 import { ENV_COLOR, ENV_LABEL, policyLevel } from "../policy";
-import type { ConnectionConfig, Selection } from "../types";
+import type { ConnectionConfig, ObjectCounts, ObjectList, Selection } from "../types";
 import ConfirmDialog from "./ConfirmDialog";
 import ContextMenu from "./ContextMenu";
 
@@ -23,6 +23,75 @@ type Props = {
 // 接続 ID と DB 名をつなぐキー。接続 ID は UUID なので "/" を含まない
 const dbKey = (connId: string, db: string) => `${connId}/${db}`;
 const connOf = (key: string) => key.split("/")[0];
+
+// 簡易：テーブルだけ（件数の表示あり）／詳細：ビュー・ルーチン・トリガー・イベントも出す。表示の好みなので localStorage に保存
+type TreeMode = "simple" | "detail";
+const MODE_KEY = "okzrdb-tree-mode";
+
+function loadMode(): TreeMode {
+  try {
+    return localStorage.getItem(MODE_KEY) === "detail" ? "detail" : "simple";
+  } catch {
+    return "simple";
+  }
+}
+
+function countsText(c?: ObjectCounts): string {
+  if (!c) return "";
+  const parts: string[] = [];
+  if (c.views) parts.push(`ビュー ${c.views}`);
+  if (c.routines) parts.push(`ルーチン ${c.routines}`);
+  if (c.triggers) parts.push(`トリガー ${c.triggers}`);
+  if (c.events) parts.push(`イベント ${c.events}`);
+  return parts.join(" · ");
+}
+
+// 詳細モードで、テーブルの下に並べるテーブル以外のオブジェクト（読み取り専用。クリックで定義を表示）
+function ObjectGroups({ list, onShow }: { list: ObjectList; onShow: (kind: string, name: string) => void }) {
+  const groups: { label: string; items: { name: string; kind: string }[] }[] = [
+    { label: "ビュー", items: list.views.map((name) => ({ name, kind: "view" })) },
+    {
+      label: "プロシージャ・関数",
+      items: list.routines.map((r) => ({
+        name: r.name,
+        kind: r.kind === "PROCEDURE" ? "procedure" : "function",
+      })),
+    },
+    { label: "トリガー", items: list.triggers.map((name) => ({ name, kind: "trigger" })) },
+    { label: "イベント", items: list.events.map((name) => ({ name, kind: "event" })) },
+  ];
+  return (
+    <>
+      {groups
+        .filter((g) => g.items.length > 0)
+        .map((g) => (
+          <div key={g.label} style={{ marginTop: 4 }}>
+            <div style={{ fontSize: 10, color: "var(--text-muted)", padding: "2px 6px" }}>
+              {g.label} ({g.items.length})
+            </div>
+            {g.items.map((it) => (
+              <div
+                key={`${it.kind}/${it.name}`}
+                onClick={() => onShow(it.kind, it.name)}
+                title="定義を表示（読み取り専用）"
+                style={{
+                  padding: "2px 6px",
+                  cursor: "pointer",
+                  fontSize: 12,
+                  color: "var(--text-sub)",
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                {it.name}
+              </div>
+            ))}
+          </div>
+        ))}
+    </>
+  );
+}
 
 // 接続行・DB 行の共通の見た目（okzMongo のサイドバーと同じ）
 const iconBtn: React.CSSProperties = { fontSize: 13, padding: "3px 7px", background: "none", flexShrink: 0 };
@@ -48,6 +117,19 @@ export default function Sidebar({
   const [connMenu, setConnMenu] = useState<{ id: string; x: number; y: number } | null>(null);
   const [confirmRemove, setConfirmRemove] = useState<ConnectionConfig | null>(null);
   const [pendingRestore, setPendingRestore] = useState<{ conn: ConnectionConfig; db: string } | null>(null);
+  const [mode, setModeState] = useState<TreeMode>(loadMode);
+  const [counts, setCounts] = useState<Record<string, Record<string, ObjectCounts>>>({});
+  const [objs, setObjs] = useState<Record<string, ObjectList>>({});
+  const [defView, setDefView] = useState<{ title: string; text: string } | null>(null);
+
+  const setMode = (m: TreeMode) => {
+    setModeState(m);
+    try {
+      localStorage.setItem(MODE_KEY, m);
+    } catch {
+      // 保存できなくても、この回の表示は変わる
+    }
+  };
 
   // 切断・保存（プールを閉じる）されたら、その接続の一覧キャッシュを捨てる
   useEffect(() => {
@@ -55,6 +137,8 @@ export default function Sidebar({
     setDbs((d) => Object.fromEntries(Object.entries(d).filter(([id]) => keep(id))));
     setDbOpen((d) => Object.fromEntries(Object.entries(d).filter(([k]) => keep(connOf(k)))));
     setTables((t) => Object.fromEntries(Object.entries(t).filter(([k]) => keep(connOf(k)))));
+    setObjs((o) => Object.fromEntries(Object.entries(o).filter(([k]) => keep(connOf(k)))));
+    setCounts((c) => Object.fromEntries(Object.entries(c).filter(([id]) => keep(id))));
   }, [connectedIds]);
 
   const setError = (id: string, text: string) => setErrors((e) => ({ ...e, [id]: text }));
@@ -69,6 +153,11 @@ export default function Sidebar({
       }
       const list = await api.listDatabases(c.id);
       setDbs((d) => ({ ...d, [c.id]: list }));
+      // 件数は補助の表示。取れなくても接続は続ける
+      api
+        .countObjects(c.id)
+        .then((r) => setCounts((x) => ({ ...x, [c.id]: r })))
+        .catch(() => {});
     } catch (e) {
       setError(c.id, errorText(e));
     } finally {
@@ -98,12 +187,29 @@ export default function Sidebar({
       return;
     }
     setDbOpen((x) => ({ ...x, [key]: true }));
+    if (!objs[key]) {
+      api
+        .listObjects(connId, db)
+        .then((o) => setObjs((x) => ({ ...x, [key]: o })))
+        .catch((e) => setError(connId, errorText(e)));
+    }
     if (tables[key]) return;
     try {
       const list = await api.listTables(connId, db);
       setTables((t) => ({ ...t, [key]: list }));
     } catch (e) {
       setError(connId, errorText(e));
+    }
+  }
+
+  // テーブル以外のオブジェクトの定義を表示する（読み取り専用）
+  async function showDefinition(connId: string, db: string, kind: string, name: string) {
+    const title = `${db}.${name}`;
+    try {
+      const text = await api.showDefinition(connId, db, kind, name);
+      setDefView({ title, text });
+    } catch (e) {
+      setDefView({ title, text: `定義を読めませんでした: ${errorText(e)}` });
     }
   }
 
@@ -166,6 +272,13 @@ export default function Sidebar({
         }}
       >
         <span style={{ color: "var(--accent)", fontWeight: 700, fontSize: 13, flex: 1 }}>接続</span>
+        <button
+          onClick={() => setMode(mode === "simple" ? "detail" : "simple")}
+          title="簡易：テーブルだけ ／ 詳細：ビュー・ルーチン・トリガー・イベントも表示"
+          style={{ fontSize: 11, padding: "4px 8px", marginRight: 6 }}
+        >
+          {mode === "simple" ? "簡易" : "詳細"}
+        </button>
         <button className="primary" onClick={onAdd} style={{ fontSize: 12, padding: "4px 10px" }}>
           ＋ 追加
         </button>
@@ -314,6 +427,11 @@ export default function Sidebar({
                       >
                         <span style={{ fontSize: 12, color: "var(--text-muted)", width: 12 }}>{open ? "▾" : "▸"}</span>
                         <span style={{ color: "var(--yellow)", fontSize: 13, flex: 1 }}>{db}</span>
+                        {mode === "simple" && countsText(counts[c.id]?.[db]) && (
+                          <span style={{ fontSize: 10, color: "var(--text-muted)", whiteSpace: "nowrap" }}>
+                            {countsText(counts[c.id]?.[db])}
+                          </span>
+                        )}
                         <button
                           onClick={(e) => {
                             e.stopPropagation();
@@ -338,6 +456,12 @@ export default function Sidebar({
 
                       {open && (
                         <div style={{ paddingLeft: 28 }}>
+                          {mode === "detail" && objs[key] && (
+                            <ObjectGroups
+                              list={objs[key]}
+                              onShow={(kind, name) => void showDefinition(c.id, db, kind, name)}
+                            />
+                          )}
                           {(tables[key] ?? []).map((t) => {
                             const isSel =
                               selection?.connectionId === c.id && selection.database === db && selection.table === t;
@@ -370,6 +494,41 @@ export default function Sidebar({
           );
         })}
       </div>
+
+      {defView && (
+        <div className="modal-overlay" onClick={() => setDefView(null)}>
+          <div className="modal wide" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <span className="modal-title">{defView.title}</span>
+              <button onClick={() => setDefView(null)} style={{ fontSize: 12, padding: "4px 9px" }}>
+                ✕
+              </button>
+            </div>
+            <pre
+              style={{
+                whiteSpace: "pre-wrap",
+                wordBreak: "break-all",
+                fontSize: 12,
+                fontFamily: "'JetBrains Mono', 'Fira Code', monospace",
+                background: "var(--bg)",
+                padding: 10,
+                borderRadius: 4,
+                maxHeight: "60vh",
+                overflow: "auto",
+              }}
+            >
+              {defView.text}
+            </pre>
+            <div className="modal-actions">
+              <span className="spacer" />
+              <button onClick={() => void navigator.clipboard.writeText(defView.text)}>コピー</button>
+              <button className="primary" onClick={() => setDefView(null)}>
+                閉じる
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {pendingRestore && (
         <ConfirmDialog

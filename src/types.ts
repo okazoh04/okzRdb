@@ -66,3 +66,19 @@ export interface TransferResult {
   tables: number;
   rows: number;
 }
+
+/** テーブル以外のオブジェクトの一覧（1 つの DB 分） */
+export interface ObjectList {
+  views: string[];
+  routines: { name: string; kind: "PROCEDURE" | "FUNCTION" }[];
+  triggers: string[];
+  events: string[];
+}
+
+/** DB ごとのオブジェクト件数 */
+export interface ObjectCounts {
+  views: number;
+  routines: number;
+  triggers: number;
+  events: number;
+}
