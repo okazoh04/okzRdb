@@ -1,15 +1,28 @@
 mod commands;
+mod crypto;
 mod db;
 mod state;
+mod storage;
 
 use commands::*;
 use state::AppState;
+use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        .manage(AppState::new())
+        .setup(|app| {
+            let dir = app.path().app_data_dir()?;
+            std::fs::create_dir_all(&dir)?;
+            let key = crypto::load_or_create_key(&dir)?;
+            let connections = storage::load(&dir, &key)?;
+            app.manage(AppState::new(dir, key, connections));
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
+            list_connections,
+            save_connection,
+            remove_connection,
             test_connection,
             connect,
             disconnect,

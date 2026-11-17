@@ -18,11 +18,11 @@ export interface ConnectionConfig {
   tls: boolean;
 }
 
-/** フロントから見たテーブル参照 */
-export interface TableRef {
+/** サイドバーで選んでいる位置。接続だけ、DB まで、テーブルまで、のいずれか */
+export interface Selection {
   connectionId: string;
-  database: string;
-  table: string;
+  database: string | null;
+  table: string | null;
 }
 
 /** クエリ結果。値は JSON に写像して返す（BLOB は base64 文字列） */

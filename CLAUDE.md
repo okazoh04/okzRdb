@@ -59,12 +59,16 @@ React UI
 
 | ファイル | 役割 |
 |---|---|
-| `lib.rs` | `tauri::generate_handler![]` でコマンド登録、`AppState` の登録 |
-| `state.rs` | `AppState`（接続 ID → `MySqlPool` を `tokio::sync::Mutex` で保持） |
-| `commands.rs` | フロントから呼ばれるコマンド。薄く保ち、ロジックは `db.rs` に置く |
+| `lib.rs` | `setup` で データフォルダ・暗号鍵・接続設定を読み込み `AppState` を登録。`generate_handler![]` でコマンド登録 |
+| `state.rs` | `AppState`（接続 ID → `MySqlPool`、保存済みの接続設定、データフォルダ、暗号鍵） |
+| `commands.rs` | フロントから呼ばれるコマンド。薄く保ち、ロジックは `db.rs` / `storage.rs` に置く |
 | `db.rs` | 接続（`MySqlConnectOptions`）、接続テスト、一覧取得、SQL 実行、セル値の JSON 化 |
+| `storage.rs` | `connections.json` の読み書き。パスワードは暗号化して書き、読むときに復号する |
+| `crypto.rs` | AES-256-GCM。暗号鍵は `key.bin`（0600）。暗号化済みは `enc:` で始まる Base64 |
 
-**現在のコマンド**: `test_connection` / `connect` / `disconnect` / `list_databases` / `list_tables` / `execute_query`
+**現在のコマンド**: `list_connections` / `save_connection` / `remove_connection` / `test_connection` / `connect` / `disconnect` / `list_databases` / `list_tables` / `execute_query`
+
+**保存先**: `app_data_dir()`（Linux では `~/.local/share/info.okazoh.okzrdb/`）に `connections.json` と `key.bin`。鍵を失うと保存済みパスワードは復号できない。`key.bin` が壊れている場合は作り直さず起動を止める。
 
 **値の変換（`db.rs` の `decode_cell`）**: 型名で振り分けて JSON 値にする。整数は数値、浮動小数は数値、BLOB・BINARY・BIT は base64 文字列、それ以外（DECIMAL・DATETIME・JSON・TEXT など）は文字列。読めない型は `<型名>` と表示する。
 
@@ -78,10 +82,15 @@ React UI
 
 | ファイル | 役割 |
 |---|---|
-| `types.ts` | `ConnectionConfig`・`EnvironmentTier`・`QueryResult` など。Rust 側の構造体と対応させる |
+| `types.ts` | `ConnectionConfig`・`EnvironmentTier`・`Selection`・`QueryResult` など。Rust 側の構造体と対応させる |
+| `api.ts` | `invoke()` の薄いラッパー（`api.*`）とエラー文字列化 `errorText` |
 | `policy.ts` | 環境別ポリシーの型・初期値（`DEFAULT_POLICY`）・判定関数 `permissionFor` |
-| `App.tsx` | レイアウト（タイトルバー・サイドバー・メイン・ステータスバー）と掴みしろ |
+| `App.tsx` | レイアウト（タイトルバー・サイドバー・メイン・ステータスバー）と掴みしろ。接続一覧と選択状態を持つ |
+| `components/Sidebar.tsx` | 接続 → DB → テーブルのツリー。接続・切断・編集・削除。切断・保存時は一覧キャッシュを捨てる |
+| `components/ConnectionForm.tsx` | 接続追加・編集のモーダル。テスト接続と保存。`ENV_LABEL`（環境名の表示） |
 | `index.css` | 配色（Catppuccin Mocha の CSS 変数）と共通部品 |
+
+**接続の状態**: 接続 ID の集合（`connectedIds`）で管理する。接続の保存・削除・切断は Rust 側でプールを閉じるため、フロントも同じ集合から外す。
 
 **ポリシーの操作キー**: `insertRow` / `updateRow` / `deleteRow` / `dropTable` / `truncateTable` / `importTable` / `restoreDatabase` / `queryWrite` / `queryDdl`。
 `queryDdl` を分けているのは、MariaDB の DDL が暗黙コミットされ、取り消せないため。
@@ -108,7 +117,7 @@ Linux デスクトップ（Tauri）の共通ルールに従う。`~/.claude/CLAU
 
 ### バージョニング
 
-`major.minor.patch`。不具合修正・内部整理は patch、小規模な機能追加は minor、大規模な改訂は major。`package.json`・`src-tauri/Cargo.toml`・`src-tauri/tauri.conf.json` の 3 か所を揃えて上げる。現在は `0.1.0`（骨組みのみ）。
+`major.minor.patch`。不具合修正・内部整理は patch、小規模な機能追加は minor、大規模な改訂は major。`package.json`・`src-tauri/Cargo.toml`・`src-tauri/tauri.conf.json` の 3 か所を揃えて上げる。現在は `0.2.0`（接続の追加・保存・ツリー表示まで）。
 
 ### Git
 
@@ -125,17 +134,17 @@ Linux デスクトップ（Tauri）の共通ルールに従う。`~/.claude/CLAU
 **済んでいること**
 - Tauri / React / TypeScript の土台、ビルド・インストールスクリプト
 - MariaDB 接続（sqlx）、一覧取得、SQL 実行、セル値の JSON 化
+- 接続の追加・編集・削除、テスト接続、`connections.json` への保存（パスワードは AES-256-GCM で暗号化）
+- サイドバーのツリー（接続 → DB → テーブル）、テーブル選択時の表示は仮
 - 環境別ポリシーの型と初期値
 - 4 段のレイアウトと掴みしろ、配色
 
 **まだのこと（優先順）**
-1. 接続フォーム・接続一覧の保存（パスワードの暗号化を含む）
-2. サイドバーのツリー（接続 → DB → テーブル）
-3. ポリシーの適用（UI の確認ダイアログと、必要ならバックエンドでの強制）
-4. テーブルのデータ一覧（ページ送り）と行の追加・編集・削除
-5. クエリパッドと結果表示、履歴パネル
-6. インポート／エクスポート（全件）、DB ダンプ・リストア
-7. SSH トンネル
-8. 多言語対応（今は日本語のみ）
+1. ポリシーの適用（UI の確認ダイアログと、必要ならバックエンドでの強制）
+2. テーブルのデータ一覧（ページ送り）と行の追加・編集・削除
+3. クエリパッドと結果表示、履歴パネル
+4. インポート／エクスポート（全件）、DB ダンプ・リストア
+5. SSH トンネル
+6. 多言語対応（今は日本語のみ）
 
-**未確認**: 実際の MariaDB への接続・クエリ実行は、まだ動作確認していない（この環境に MariaDB がない）。`cargo check` と `tsc` は通している。
+**未確認**: 実際の MariaDB への接続・クエリ実行は、まだ動作確認していない（この環境に MariaDB がない）。`cargo check` と `tsc`、`vite build` は通している。

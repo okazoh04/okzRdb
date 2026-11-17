@@ -1,0 +1,23 @@
+// Rust 側コマンドの薄いラッパー。エラーは Rust の Err(String) がそのまま文字列で届く
+
+import { invoke } from "@tauri-apps/api/core";
+import type { ConnectionConfig, QueryResult } from "./types";
+
+export const api = {
+  listConnections: () => invoke<ConnectionConfig[]>("list_connections"),
+  saveConnection: (config: ConnectionConfig) =>
+    invoke<ConnectionConfig>("save_connection", { config }),
+  removeConnection: (connectionId: string) => invoke<void>("remove_connection", { connectionId }),
+  testConnection: (config: ConnectionConfig) => invoke<string>("test_connection", { config }),
+  connect: (connectionId: string) => invoke<void>("connect", { connectionId }),
+  disconnect: (connectionId: string) => invoke<void>("disconnect", { connectionId }),
+  listDatabases: (connectionId: string) => invoke<string[]>("list_databases", { connectionId }),
+  listTables: (connectionId: string, database: string) =>
+    invoke<string[]>("list_tables", { connectionId, database }),
+  executeQuery: (connectionId: string, database: string | null, sql: string) =>
+    invoke<QueryResult>("execute_query", { connectionId, database, sql }),
+};
+
+export function errorText(e: unknown): string {
+  return typeof e === "string" ? e : e instanceof Error ? e.message : String(e);
+}

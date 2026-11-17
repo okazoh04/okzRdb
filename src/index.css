@@ -239,3 +239,236 @@ textarea:focus {
   font-size: 11px;
   color: var(--text-muted);
 }
+
+.spacer {
+  flex: 1;
+}
+
+/* ---- メイン：情報表示 ---- */
+
+.pane-info {
+  text-align: center;
+  color: var(--text-sub);
+}
+
+.pane-info h2 {
+  margin: 0 0 8px;
+  font-size: 16px;
+  color: var(--accent2);
+}
+
+/* ---- サイドバー：ツリー ---- */
+
+.tree {
+  padding: 6px 0;
+  font-size: 12px;
+}
+
+.tree-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 10px 8px;
+  color: var(--text-muted);
+  font-size: 11px;
+  text-transform: uppercase;
+}
+
+.tree-empty {
+  padding: 8px 10px;
+  color: var(--text-muted);
+  line-height: 1.6;
+}
+
+.tree-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 8px 0 10px;
+  cursor: pointer;
+  white-space: nowrap;
+  color: var(--text);
+}
+
+.tree-row:hover {
+  background: var(--surface);
+}
+
+.tree-row.selected {
+  background: var(--surface2);
+}
+
+.tree-row.indent-1 {
+  padding-left: 26px;
+}
+
+.tree-row.indent-2 {
+  padding-left: 42px;
+}
+
+.tree-arrow {
+  width: 10px;
+  flex: none;
+  color: var(--text-muted);
+  font-size: 10px;
+}
+
+.tree-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dot {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--surface2);
+}
+
+.dot.on {
+  background: var(--green);
+}
+
+.env-badge {
+  flex: none;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: 10px;
+  line-height: 15px;
+  background: var(--surface);
+  color: var(--text-sub);
+}
+
+.env-badge.production {
+  background: var(--red);
+  color: var(--bg3);
+}
+
+.env-badge.staging {
+  background: var(--yellow);
+  color: var(--bg3);
+}
+
+.tree-actions {
+  display: none;
+  gap: 2px;
+}
+
+.tree-row:hover .tree-actions {
+  display: flex;
+}
+
+.tree-btn {
+  height: 20px;
+  padding: 0 6px;
+  font-size: 11px;
+  background: var(--surface2);
+}
+
+.tree-btn.danger {
+  background: var(--red);
+  color: var(--bg3);
+}
+
+.tree-error {
+  padding: 2px 10px 4px 26px;
+  color: var(--red);
+  font-size: 11px;
+  word-break: break-all;
+}
+
+/* ---- モーダル（接続フォーム） ---- */
+
+.modal-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(17, 17, 27, 0.6);
+}
+
+.modal {
+  width: 440px;
+  max-width: calc(100vw - 32px);
+  padding: 16px 18px;
+  background: var(--bg2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.modal-title {
+  margin-bottom: 12px;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--accent2);
+}
+
+.form-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 8px;
+  color: var(--text-sub);
+}
+
+.form-row > span {
+  width: 120px;
+  flex: none;
+  text-align: right;
+}
+
+.form-row > input,
+.form-row > select {
+  flex: 1;
+  min-width: 0;
+}
+
+.form-row.check input {
+  width: 14px;
+  height: 14px;
+}
+
+.form-inline {
+  flex: 1;
+  display: flex;
+  gap: 6px;
+  min-width: 0;
+}
+
+.form-inline input {
+  flex: 1;
+  min-width: 0;
+}
+
+.form-inline input.port {
+  flex: none;
+  width: 80px;
+}
+
+.form-ok,
+.form-error {
+  margin: 8px 0 0;
+  font-size: 12px;
+  word-break: break-all;
+}
+
+.form-ok {
+  color: var(--green);
+}
+
+.form-error {
+  color: var(--red);
+}
+
+.modal-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 14px;
+}

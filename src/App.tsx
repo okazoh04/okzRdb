@@ -1,5 +1,10 @@
+import { useCallback, useEffect, useState } from "react";
 import type { MouseEvent } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { api, errorText } from "./api";
+import type { ConnectionConfig, Selection } from "./types";
+import ConnectionForm from "./components/ConnectionForm";
+import Sidebar from "./components/Sidebar";
 
 type ResizeDirection = Parameters<ReturnType<typeof getCurrentWindow>["startResizeDragging"]>[0];
 
@@ -37,7 +42,55 @@ function TitleBar() {
   );
 }
 
+type FormState = { initial: ConnectionConfig | null } | null;
+
 export default function App() {
+  const [connections, setConnections] = useState<ConnectionConfig[]>([]);
+  const [connectedIds, setConnectedIds] = useState<Set<string>>(new Set());
+  const [selection, setSelection] = useState<Selection | null>(null);
+  const [form, setForm] = useState<FormState>(null);
+  const [notice, setNotice] = useState("");
+
+  const reload = useCallback(async () => {
+    try {
+      setConnections(await api.listConnections());
+    } catch (e) {
+      setNotice(`接続一覧の読み込みに失敗しました: ${errorText(e)}`);
+    }
+  }, []);
+
+  useEffect(() => {
+    void reload();
+  }, [reload]);
+
+  const markConnected = (id: string) =>
+    setConnectedIds((s) => new Set(s).add(id));
+
+  const markDisconnected = (id: string) =>
+    setConnectedIds((s) => {
+      const next = new Set(s);
+      next.delete(id);
+      return next;
+    });
+
+  async function removeConnection(c: ConnectionConfig) {
+    try {
+      await api.removeConnection(c.id);
+      markDisconnected(c.id);
+      setSelection((s) => (s?.connectionId === c.id ? null : s));
+      setNotice(`「${c.name}」を削除しました`);
+      await reload();
+    } catch (e) {
+      setNotice(`削除に失敗しました: ${errorText(e)}`);
+    }
+  }
+
+  // 選択中の場所（接続・DB・テーブル）を表示用の文字列にする
+  const selectedConnection = connections.find((c) => c.id === selection?.connectionId);
+  const pathText = selection
+    ? [selectedConnection?.name, selection.database, selection.table].filter(Boolean).join(" › ")
+    : "";
+
   return (
     <div className="app-root">
       {Object.entries(RESIZE_EDGES).map(([edge, dir]) => (
@@ -46,13 +99,66 @@ export default function App() {
       <TitleBar />
       <div className="body">
         <aside className="sidebar">
-          {/* 接続 → データベース → テーブルのツリー（次の実装段階） */}
+          <Sidebar
+            connections={connections}
+            connectedIds={connectedIds}
+            selection={selection}
+            onAdd={() => setForm({ initial: null })}
+            onEdit={(c) => setForm({ initial: c })}
+            onRemove={(c) => void removeConnection(c)}
+            onConnected={markConnected}
+            onDisconnected={markDisconnected}
+            onSelect={setSelection}
+          />
         </aside>
         <main className="main">
-          <div className="empty-hint">左の一覧から接続先を選択してください</div>
+          {selection?.table ? (
+            <div className="pane-info">
+              <h2>{selection.table}</h2>
+              <p>
+                {selection.database} のテーブル。データの表示は次の段階で実装します。
+              </p>
+            </div>
+          ) : selection?.database ? (
+            <div className="pane-info">
+              <h2>{selection.database}</h2>
+              <p>データベースを選択しました。テーブルを選んでください。</p>
+            </div>
+          ) : selectedConnection ? (
+            <div className="pane-info">
+              <h2>{selectedConnection.name}</h2>
+              <p>
+                {selectedConnection.username}@{selectedConnection.host}:{selectedConnection.port}
+              </p>
+            </div>
+          ) : (
+            <div className="empty-hint">
+              {connections.length === 0
+                ? "「＋ 追加」から接続先を登録してください"
+                : "左の一覧から接続先を選択してください"}
+            </div>
+          )}
         </main>
       </div>
-      <div className="statusbar">未接続</div>
+      <div className="statusbar">
+        <span>{notice || pathText || "未接続"}</span>
+        <span className="spacer" />
+        <span>接続中: {connectedIds.size}</span>
+      </div>
+
+      {form && (
+        <ConnectionForm
+          initial={form.initial}
+          onClose={() => setForm(null)}
+          onSaved={(saved) => {
+            // 保存時に Rust 側がプールを閉じるため、接続状態も外す
+            markDisconnected(saved.id);
+            setForm(null);
+            setNotice(`「${saved.name}」を保存しました`);
+            void reload();
+          }}
+        />
+      )}
     </div>
   );
 }
