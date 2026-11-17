@@ -131,14 +131,18 @@ textarea:focus {
   position: fixed;
   z-index: 100;
 }
-.resize-edge.n  { top: 0; left: 10px; right: 10px; height: 5px; cursor: n-resize; }
-.resize-edge.s  { bottom: 0; left: 10px; right: 10px; height: 5px; cursor: s-resize; }
-.resize-edge.e  { right: 0; top: 10px; bottom: 10px; width: 5px; cursor: e-resize; }
-.resize-edge.w  { left: 0; top: 10px; bottom: 10px; width: 5px; cursor: w-resize; }
-.resize-edge.ne { top: 0; right: 0; width: 10px; height: 10px; cursor: ne-resize; }
-.resize-edge.nw { top: 0; left: 0; width: 10px; height: 10px; cursor: nw-resize; }
-.resize-edge.se { bottom: 0; right: 0; width: 10px; height: 10px; cursor: se-resize; }
-.resize-edge.sw { bottom: 0; left: 0; width: 10px; height: 10px; cursor: sw-resize; }
+.resize-edge.n  { top: 0; left: 10px; right: 10px; height: 5px; cursor: ns-resize; }
+.resize-edge.s  { bottom: 0; left: 10px; right: 10px; height: 5px; cursor: ns-resize; }
+.resize-edge.e  { right: 0; top: 10px; bottom: 10px; width: 5px; cursor: ew-resize; }
+.resize-edge.w  { left: 0; top: 10px; bottom: 10px; width: 5px; cursor: ew-resize; }
+.resize-edge.nw-top    { top: 0; left: 0; width: 10px; height: 5px; cursor: nwse-resize; }
+.resize-edge.nw-left   { top: 0; left: 0; width: 5px; height: 10px; cursor: nwse-resize; }
+.resize-edge.ne-top    { top: 0; right: 0; width: 10px; height: 5px; cursor: nesw-resize; }
+.resize-edge.ne-right  { top: 0; right: 0; width: 5px; height: 10px; cursor: nesw-resize; }
+.resize-edge.se-bottom { bottom: 0; right: 0; width: 10px; height: 5px; cursor: nwse-resize; }
+.resize-edge.se-right  { bottom: 0; right: 0; width: 5px; height: 10px; cursor: nwse-resize; }
+.resize-edge.sw-bottom { bottom: 0; left: 0; width: 10px; height: 5px; cursor: nesw-resize; }
+.resize-edge.sw-left   { bottom: 0; left: 0; width: 5px; height: 10px; cursor: nesw-resize; }
 
 /* ---- タイトルバー（高さ 31px・下線 1px を含む） ---- */
 
@@ -206,7 +210,6 @@ textarea:focus {
 
 .sidebar {
   flex: none;
-  width: 260px;
   background: var(--bg2);
   border-right: 1px solid var(--border);
   overflow: auto;
@@ -471,4 +474,38 @@ textarea:focus {
   align-items: center;
   gap: 8px;
   margin-top: 14px;
+}
+
+/* サイドバーの幅変更の区切り線（幅 5px・ドラッグ可能） */
+.sidebar-resizer {
+  flex: none;
+  width: 5px;
+  cursor: col-resize;
+}
+
+.sidebar-resizer:hover {
+  background: var(--border);
+}
+
+.form-section {
+  margin-top: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.form-hint {
+  margin: -2px 0 8px 130px;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.fingerprint {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--text-muted);
+  align-self: center;
 }

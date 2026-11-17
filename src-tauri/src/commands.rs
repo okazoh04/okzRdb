@@ -1,9 +1,10 @@
-//! フロントから `invoke()` で呼ばれるコマンド。ロジックは db.rs / storage.rs に置く
+//! フロントから `invoke()` で呼ばれるコマンド。ロジックは db.rs / ssh.rs / storage.rs に置く
 
 use sqlx::MySqlPool;
 use tauri::State;
 
 use crate::db::{self, ConnectionConfig, QueryResult};
+use crate::ssh;
 use crate::state::AppState;
 use crate::storage;
 
@@ -17,7 +18,7 @@ pub async fn list_connections(state: State<'_, AppState>) -> Result<Vec<Connecti
 }
 
 /// 接続設定を追加・更新して保存する。id が空なら新規に採番する。
-/// 更新した接続は開いていたプールを閉じる（次回の接続から新しい設定を使う）
+/// 更新した接続は開いていたプールとトンネルを閉じる（次回の接続から新しい設定を使う）
 #[tauri::command]
 pub async fn save_connection(
     state: State<'_, AppState>,
@@ -27,10 +28,7 @@ pub async fn save_connection(
     if saved.id.is_empty() {
         saved.id = uuid::Uuid::new_v4().to_string();
     }
-
-    if let Some(pool) = state.pools.lock().await.remove(&saved.id) {
-        pool.close().await;
-    }
+    close_connection(&state, &saved.id).await;
 
     let mut list = state.connections.lock().await;
     match list.iter_mut().find(|c| c.id == saved.id) {
@@ -46,21 +44,23 @@ pub async fn remove_connection(
     state: State<'_, AppState>,
     connection_id: String,
 ) -> Result<(), String> {
-    if let Some(pool) = state.pools.lock().await.remove(&connection_id) {
-        pool.close().await;
-    }
+    close_connection(&state, &connection_id).await;
     let mut list = state.connections.lock().await;
     list.retain(|c| c.id != connection_id);
     storage::save(&state.data_dir, &state.key, &list)
 }
 
-/// 接続テスト（プールは作らず、サーバーバージョンを返す）。保存前の確認に使う
+/// 接続テスト（プールは残さず、サーバーバージョンを返す）。保存前の確認に使う
 #[tauri::command]
 pub async fn test_connection(config: ConnectionConfig) -> Result<String, String> {
-    db::test_connection(&config).await
+    let (host, port, tunnel) = ssh::open_route(&config).await?;
+    let result = db::test_connection(&config, &host, port).await;
+    drop(tunnel);
+    result
 }
 
-/// 保存済みの接続設定で接続し、プールを保持する
+/// 保存済みの接続設定で接続する。SSH 経由なら先にトンネルを張る。
+/// 初回の SSH 接続で見つかったホストキーは、接続設定に記録する
 #[tauri::command]
 pub async fn connect(state: State<'_, AppState>, connection_id: String) -> Result<(), String> {
     let config = state
@@ -72,19 +72,32 @@ pub async fn connect(state: State<'_, AppState>, connection_id: String) -> Resul
         .cloned()
         .ok_or_else(|| format!("接続 {connection_id} が見つかりません"))?;
 
-    let pool = db::open_pool(&config).await?;
-    let old = state.pools.lock().await.insert(connection_id, pool);
-    if let Some(old) = old {
+    let (host, port, tunnel) = ssh::open_route(&config).await?;
+    let pool = db::open_pool(&config, &host, port).await?;
+
+    if let (Some(t), Some(ssh_cfg)) = (&tunnel, &config.ssh) {
+        if ssh_cfg.host_key_fingerprint.is_none() {
+            record_host_key(&state, &connection_id, &t.host_key_fingerprint).await;
+        }
+    }
+
+    if let Some(old) = state.pools.lock().await.insert(connection_id.clone(), pool) {
         old.close().await;
+    }
+    match tunnel {
+        Some(t) => {
+            state.tunnels.lock().await.insert(connection_id, t);
+        }
+        None => {
+            state.tunnels.lock().await.remove(&connection_id);
+        }
     }
     Ok(())
 }
 
 #[tauri::command]
 pub async fn disconnect(state: State<'_, AppState>, connection_id: String) -> Result<(), String> {
-    if let Some(pool) = state.pools.lock().await.remove(&connection_id) {
-        pool.close().await;
-    }
+    close_connection(&state, &connection_id).await;
     Ok(())
 }
 
@@ -117,6 +130,28 @@ pub async fn execute_query(
 ) -> Result<QueryResult, String> {
     let pool = get_pool(&state, &connection_id).await?;
     db::execute(&pool, database.as_deref(), &sql).await
+}
+
+/// プールとトンネルを閉じる（トンネルは Drop で止まる）
+async fn close_connection(state: &State<'_, AppState>, id: &str) {
+    if let Some(pool) = state.pools.lock().await.remove(id) {
+        pool.close().await;
+    }
+    state.tunnels.lock().await.remove(id);
+}
+
+async fn record_host_key(state: &State<'_, AppState>, id: &str, fingerprint: &str) {
+    let mut list = state.connections.lock().await;
+    if let Some(ssh_cfg) = list
+        .iter_mut()
+        .find(|c| c.id == id)
+        .and_then(|c| c.ssh.as_mut())
+    {
+        ssh_cfg.host_key_fingerprint = Some(fingerprint.to_string());
+        if let Err(e) = storage::save(&state.data_dir, &state.key, &list) {
+            eprintln!("ホストキーの保存に失敗しました: {e}");
+        }
+    }
 }
 
 async fn get_pool(state: &State<'_, AppState>, id: &str) -> Result<MySqlPool, String> {

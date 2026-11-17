@@ -1,6 +1,6 @@
 [package]
 name = "okzrdb"
-version = "0.2.0"
+version = "0.3.0"
 description = "MariaDB GUI Client"
 authors = ["Trievo"]
 license = "MIT"
@@ -22,7 +22,10 @@ tokio = { version = "1", features = ["full"] }
 futures-util = "0.3"
 base64 = "0.22"
 aes-gcm = "0.10"
+russh-keys = "0.46"
+russh = "0.46"
 uuid = { version = "1", features = ["v4"] }
+async-trait = "0.1"
 
 [profile.dev]
 debug = "line-tables-only"

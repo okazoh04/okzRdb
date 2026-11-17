@@ -1,6 +1,7 @@
 mod commands;
 mod crypto;
 mod db;
+mod ssh;
 mod state;
 mod storage;
 

@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 use sqlx::mysql::{MySqlConnectOptions, MySqlPoolOptions, MySqlSslMode};
 use sqlx::{Column, Either, MySqlConnection, MySqlPool, Row, TypeInfo, ValueRef};
 
+use crate::ssh::SshConfig;
+
 /// 画面に返す行数の上限（超えた分は切り捨て、truncated を立てる）
 pub const MAX_ROWS: usize = 5000;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -19,12 +21,16 @@ pub struct ConnectionConfig {
     pub name: String,
     /// "production" | "staging" | "development"（ポリシーはフロント側で判定）
     pub environment: String,
+    /// DB のホスト。SSH 経由のときは SSH サーバーから見た値
     pub host: String,
     pub port: u16,
     pub username: String,
     pub password: String,
     pub database: Option<String>,
     pub tls: bool,
+    /// None なら直接接続。Some なら SSH トンネル経由
+    #[serde(default)]
+    pub ssh: Option<SshConfig>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -38,10 +44,11 @@ pub struct QueryResult {
     pub truncated: bool,
 }
 
-fn connect_options(cfg: &ConnectionConfig) -> MySqlConnectOptions {
+/// 接続先（host, port）は呼び出し側で決める（SSH 経由ならトンネルのローカルポート）
+fn connect_options(cfg: &ConnectionConfig, host: &str, port: u16) -> MySqlConnectOptions {
     let mut opts = MySqlConnectOptions::new()
-        .host(&cfg.host)
-        .port(cfg.port)
+        .host(host)
+        .port(port)
         .username(&cfg.username)
         .password(&cfg.password)
         .ssl_mode(if cfg.tls {
@@ -56,10 +63,10 @@ fn connect_options(cfg: &ConnectionConfig) -> MySqlConnectOptions {
 }
 
 /// 接続テストとサーバーバージョン取得（プールは作らない）
-pub async fn test_connection(cfg: &ConnectionConfig) -> Result<String, String> {
+pub async fn test_connection(cfg: &ConnectionConfig, host: &str, port: u16) -> Result<String, String> {
     let mut conn = tokio::time::timeout(
         CONNECT_TIMEOUT,
-        sqlx::Connection::connect_with(&connect_options(cfg)),
+        sqlx::Connection::connect_with(&connect_options(cfg, host, port)),
     )
     .await
     .map_err(|_| "接続がタイムアウトしました".to_string())?
@@ -73,11 +80,11 @@ pub async fn test_connection(cfg: &ConnectionConfig) -> Result<String, String> {
 }
 
 /// 接続プールを作る（接続ごとに 1 つ保持する）
-pub async fn open_pool(cfg: &ConnectionConfig) -> Result<MySqlPool, String> {
+pub async fn open_pool(cfg: &ConnectionConfig, host: &str, port: u16) -> Result<MySqlPool, String> {
     MySqlPoolOptions::new()
         .max_connections(4)
         .acquire_timeout(CONNECT_TIMEOUT)
-        .connect_with(connect_options(cfg))
+        .connect_with(connect_options(cfg, host, port))
         .await
         .map_err(|e| e.to_string())
 }

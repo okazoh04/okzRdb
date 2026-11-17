@@ -16,6 +16,20 @@ export interface ConnectionConfig {
   /** 省略時の既定データベース（空なら指定なし） */
   database: string | null;
   tls: boolean;
+  /** null なら直接接続。値があれば SSH トンネル経由（host / port は SSH サーバーから見た DB の位置） */
+  ssh: SshConfig | null;
+}
+
+export interface SshConfig {
+  host: string;
+  port: number;
+  username: string;
+  /** 暗号化して保存される。鍵ファイルを使うときは空でよい */
+  password: string;
+  /** 鍵ファイルのパス（空ならパスワード認証） */
+  keyFile: string;
+  /** 初回接続で記録したフィンガープリント。null は未記録 */
+  hostKeyFingerprint: string | null;
 }
 
 /** サイドバーで選んでいる位置。接続だけ、DB まで、テーブルまで、のいずれか */

@@ -62,11 +62,14 @@ React UI
 | `lib.rs` | `setup` で データフォルダ・暗号鍵・接続設定を読み込み `AppState` を登録。`generate_handler![]` でコマンド登録 |
 | `state.rs` | `AppState`（接続 ID → `MySqlPool`、保存済みの接続設定、データフォルダ、暗号鍵） |
 | `commands.rs` | フロントから呼ばれるコマンド。薄く保ち、ロジックは `db.rs` / `storage.rs` に置く |
-| `db.rs` | 接続（`MySqlConnectOptions`）、接続テスト、一覧取得、SQL 実行、セル値の JSON 化 |
+| `db.rs` | 接続（`MySqlConnectOptions`）、接続テスト、一覧取得、SQL 実行、セル値の JSON 化。接続先の host/port は引数で受ける（SSH 経由ならトンネルのローカルポート） |
+| `ssh.rs` | SSH トンネル（russh 0.46）。`127.0.0.1` の空きポート → サーバー側の DB へ転送。`Tunnel` は Drop で停止。ホストキーは TOFU（初回に記録、変われば拒否） |
 | `storage.rs` | `connections.json` の読み書き。パスワードは暗号化して書き、読むときに復号する |
 | `crypto.rs` | AES-256-GCM。暗号鍵は `key.bin`（0600）。暗号化済みは `enc:` で始まる Base64 |
 
 **現在のコマンド**: `list_connections` / `save_connection` / `remove_connection` / `test_connection` / `connect` / `disconnect` / `list_databases` / `list_tables` / `execute_query`
+
+**SSH の扱い**: `ConnectionConfig.ssh` が `Some` ならトンネル経由。`connect` で初めて見たホストキーを接続設定に記録する。記録済みと違えば `HOST_KEY_CHANGED` で接続を拒否する。ホストキーのリセットはフォームの「リセット」で行う。SSH エージェント認証は未対応（鍵ファイルかパスワード）。
 
 **保存先**: `app_data_dir()`（Linux では `~/.local/share/info.okazoh.okzrdb/`）に `connections.json` と `key.bin`。鍵を失うと保存済みパスワードは復号できない。`key.bin` が壊れている場合は作り直さず起動を止める。
 
@@ -117,7 +120,7 @@ Linux デスクトップ（Tauri）の共通ルールに従う。`~/.claude/CLAU
 
 ### バージョニング
 
-`major.minor.patch`。不具合修正・内部整理は patch、小規模な機能追加は minor、大規模な改訂は major。`package.json`・`src-tauri/Cargo.toml`・`src-tauri/tauri.conf.json` の 3 か所を揃えて上げる。現在は `0.2.0`（接続の追加・保存・ツリー表示まで）。
+`major.minor.patch`。不具合修正・内部整理は patch、小規模な機能追加は minor、大規模な改訂は major。`package.json`・`src-tauri/Cargo.toml`・`src-tauri/tauri.conf.json` の 3 か所を揃えて上げる。現在は `0.3.0`（接続の追加・保存・ツリー表示・SSH トンネル・枠の掴みしろとサイドバー幅の変更まで）。
 
 ### Git
 
@@ -135,16 +138,16 @@ Linux デスクトップ（Tauri）の共通ルールに従う。`~/.claude/CLAU
 - Tauri / React / TypeScript の土台、ビルド・インストールスクリプト
 - MariaDB 接続（sqlx）、一覧取得、SQL 実行、セル値の JSON 化
 - 接続の追加・編集・削除、テスト接続、`connections.json` への保存（パスワードは AES-256-GCM で暗号化）
+- SSH トンネル経由の接続（鍵ファイル・パスワード、ホストキーの TOFU）
 - サイドバーのツリー（接続 → DB → テーブル）、テーブル選択時の表示は仮
 - 環境別ポリシーの型と初期値
-- 4 段のレイアウトと掴みしろ、配色
+- 4 段のレイアウトと掴みしろ（外側 5px の帯の中に収める。角は 10px の帯を 2 本に分ける）、サイドバー幅の変更（220〜600px、`okzrdb-sidebar-width` に保存）、配色
 
 **まだのこと（優先順）**
 1. ポリシーの適用（UI の確認ダイアログと、必要ならバックエンドでの強制）
 2. テーブルのデータ一覧（ページ送り）と行の追加・編集・削除
 3. クエリパッドと結果表示、履歴パネル
 4. インポート／エクスポート（全件）、DB ダンプ・リストア
-5. SSH トンネル
-6. 多言語対応（今は日本語のみ）
+5. 多言語対応（今は日本語のみ）
 
 **未確認**: 実際の MariaDB への接続・クエリ実行は、まだ動作確認していない（この環境に MariaDB がない）。`cargo check` と `tsc`、`vite build` は通している。

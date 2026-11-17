@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { MouseEvent } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { api, errorText } from "./api";
@@ -8,11 +8,15 @@ import Sidebar from "./components/Sidebar";
 
 type ResizeDirection = Parameters<ReturnType<typeof getCurrentWindow>["startResizeDragging"]>[0];
 
-// 掴みしろの位置クラス → Tauri の拡大方向
-const RESIZE_EDGES: Record<string, ResizeDirection> = {
-  n: "North", s: "South", e: "East", w: "West",
-  ne: "NorthEast", nw: "NorthWest", se: "SouthEast", sw: "SouthWest",
-};
+// 窓の掴みしろ。外側 5px の余白（.app-root の padding）の中だけに置き、コンテンツとは重ねない。
+// 角は 10px 幅の帯を 2 本（上下の辺の帯と左右の辺の帯）に分けて、帯の中に収める
+const RESIZE_HANDLES: [string, ResizeDirection][] = [
+  ["n", "North"], ["s", "South"], ["e", "East"], ["w", "West"],
+  ["nw-top", "NorthWest"], ["nw-left", "NorthWest"],
+  ["ne-top", "NorthEast"], ["ne-right", "NorthEast"],
+  ["se-bottom", "SouthEast"], ["se-right", "SouthEast"],
+  ["sw-bottom", "SouthWest"], ["sw-left", "SouthWest"],
+];
 
 // OS の枠を外した decorations: false の代わりに、自前の掴みしろで窓の大きさを変える
 function startResize(dir: ResizeDirection) {
@@ -21,6 +25,22 @@ function startResize(dir: ResizeDirection) {
     e.preventDefault();
     void getCurrentWindow().startResizeDragging(dir);
   };
+}
+
+// サイドバーの幅（220〜600px）。localStorage に保存する
+const SIDEBAR_MIN = 220;
+const SIDEBAR_MAX = 600;
+const SIDEBAR_DEFAULT = 260;
+const SIDEBAR_KEY = "okzrdb-sidebar-width";
+
+function loadSidebarWidth(): number {
+  try {
+    const saved = Number(localStorage.getItem(SIDEBAR_KEY));
+    if (saved >= SIDEBAR_MIN && saved <= SIDEBAR_MAX) return saved;
+  } catch {
+    // localStorage が使えない環境では既定値を使う
+  }
+  return SIDEBAR_DEFAULT;
 }
 
 function TitleBar() {
@@ -50,6 +70,47 @@ export default function App() {
   const [selection, setSelection] = useState<Selection | null>(null);
   const [form, setForm] = useState<FormState>(null);
   const [notice, setNotice] = useState("");
+  const [sidebarWidth, setSidebarWidth] = useState(loadSidebarWidth);
+
+  const sidebarRef = useRef<HTMLElement>(null);
+  const draggingSidebar = useRef(false);
+  const widthRef = useRef(sidebarWidth);
+  widthRef.current = sidebarWidth;
+
+  // サイドバー幅の変更（区切り線のドラッグ）
+  useEffect(() => {
+    const onMove = (e: globalThis.MouseEvent) => {
+      if (!draggingSidebar.current || !sidebarRef.current) return;
+      const left = sidebarRef.current.getBoundingClientRect().left;
+      const w = Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, e.clientX - left));
+      setSidebarWidth(w);
+    };
+    const onUp = () => {
+      if (!draggingSidebar.current) return;
+      draggingSidebar.current = false;
+      document.body.style.cursor = "";
+      document.body.style.userSelect = "";
+      try {
+        localStorage.setItem(SIDEBAR_KEY, String(widthRef.current));
+      } catch {
+        // 保存できなくても表示は変えない
+      }
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+    return () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+  }, []);
+
+  const startSidebarDrag = (e: MouseEvent) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    draggingSidebar.current = true;
+    document.body.style.cursor = "col-resize";
+    document.body.style.userSelect = "none";
+  };
 
   const reload = useCallback(async () => {
     try {
@@ -93,12 +154,12 @@ export default function App() {
 
   return (
     <div className="app-root">
-      {Object.entries(RESIZE_EDGES).map(([edge, dir]) => (
-        <div key={edge} className={`resize-edge ${edge}`} onMouseDown={startResize(dir)} />
+      {RESIZE_HANDLES.map(([name, dir]) => (
+        <div key={name} className={`resize-edge ${name}`} onMouseDown={startResize(dir)} />
       ))}
       <TitleBar />
       <div className="body">
-        <aside className="sidebar">
+        <aside className="sidebar" ref={sidebarRef} style={{ width: sidebarWidth }}>
           <Sidebar
             connections={connections}
             connectedIds={connectedIds}
@@ -111,6 +172,7 @@ export default function App() {
             onSelect={setSelection}
           />
         </aside>
+        <div className="sidebar-resizer" onMouseDown={startSidebarDrag} />
         <main className="main">
           {selection?.table ? (
             <div className="pane-info">
@@ -129,6 +191,7 @@ export default function App() {
               <h2>{selectedConnection.name}</h2>
               <p>
                 {selectedConnection.username}@{selectedConnection.host}:{selectedConnection.port}
+                {selectedConnection.ssh ? `（SSH: ${selectedConnection.ssh.host}）` : ""}
               </p>
             </div>
           ) : (
@@ -151,7 +214,7 @@ export default function App() {
           initial={form.initial}
           onClose={() => setForm(null)}
           onSaved={(saved) => {
-            // 保存時に Rust 側がプールを閉じるため、接続状態も外す
+            // 保存時に Rust 側がプールとトンネルを閉じるため、接続状態も外す
             markDisconnected(saved.id);
             setForm(null);
             setNotice(`「${saved.name}」を保存しました`);

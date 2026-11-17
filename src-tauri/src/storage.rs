@@ -23,15 +23,22 @@ pub fn load(dir: &Path, key: &Key256) -> Result<Vec<ConnectionConfig>, String> {
     let mut list: Vec<ConnectionConfig> =
         serde_json::from_str(&text).map_err(|e| format!("connections.json の読み込みに失敗: {e}"))?;
     for c in &mut list {
-        match crypto::decrypt(key, &c.password) {
-            Ok(p) => c.password = p,
-            Err(e) => {
-                eprintln!("接続 {} のパスワードを復号できませんでした: {e}", c.name);
-                c.password = String::new();
-            }
+        c.password = decrypt_or_empty(key, &c.name, &c.password);
+        if let Some(ssh) = c.ssh.as_mut() {
+            ssh.password = decrypt_or_empty(key, &format!("{}（SSH）", c.name), &ssh.password);
         }
     }
     Ok(list)
+}
+
+fn decrypt_or_empty(key: &Key256, label: &str, stored: &str) -> String {
+    match crypto::decrypt(key, stored) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("{label} のパスワードを復号できませんでした: {e}");
+            String::new()
+        }
+    }
 }
 
 /// 接続設定を書き出す。一時ファイルに書いてから置き換える
@@ -40,6 +47,9 @@ pub fn save(dir: &Path, key: &Key256, list: &[ConnectionConfig]) -> Result<(), S
     for c in list {
         let mut c = c.clone();
         c.password = crypto::encrypt(key, &c.password)?;
+        if let Some(ssh) = c.ssh.as_mut() {
+            ssh.password = crypto::encrypt(key, &ssh.password)?;
+        }
         encrypted.push(c);
     }
     let text = serde_json::to_string_pretty(&encrypted).map_err(|e| e.to_string())?;
