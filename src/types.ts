@@ -46,6 +46,8 @@ export interface QueryResult {
   /** 変更系クエリの影響行数（SELECT では null） */
   affectedRows: number | null;
   elapsedMs: number;
+  /** 行数の上限で打ち切ったか */
+  truncated: boolean;
 }
 
 /** テーブルの 1 ページ分（閲覧用） */

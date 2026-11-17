@@ -88,7 +88,10 @@ React UI
 | `types.ts` | `ConnectionConfig`・`EnvironmentTier`・`Selection`・`QueryResult` など。Rust 側の構造体と対応させる |
 | `api.ts` | `invoke()` の薄いラッパー（`api.*`）とエラー文字列化 `errorText` |
 | `policy.ts` | 環境別ポリシーの型・初期値（`DEFAULT_POLICY`）・判定関数 `permissionFor` |
-| `App.tsx` | レイアウト（タイトルバー・サイドバー・メイン・ステータスバー）と掴みしろ。接続一覧と選択状態を持つ |
+| `App.tsx` | レイアウト（タイトルバー・サイドバー・タブ帯・サブタブ・クエリ履歴・下の帯）。接続一覧・選択・開いているタブを持つ |
+| `components/QueryPad.tsx` | SQL の入力と結果。ポリシーで判定してから実行し、履歴に記録する |
+| `components/QueryLogPanel.tsx` | クエリ履歴（時刻・結果・所要時間・接続/DB・クエリ） |
+| `lib/sqlOperation.ts` | 文の先頭キーワードから操作（読み取り／queryWrite／queryDdl）を判定。簡易判定で、DB の権限の代わりにはならない |
 | `components/Sidebar.tsx` | 接続 → DB → テーブルのツリー。接続・切断・編集・削除。切断・保存時は一覧キャッシュを捨てる |
 | `components/ConnectionForm.tsx` | 接続追加・編集のモーダル。テスト接続と保存。`ENV_LABEL`（環境名の表示） |
 | `index.css` | 配色（Catppuccin Mocha の CSS 変数）と共通部品 |
@@ -98,7 +101,7 @@ React UI
 **ポリシーの操作キー**: `insertRow` / `updateRow` / `deleteRow` / `dropTable` / `truncateTable` / `importTable` / `restoreDatabase` / `queryWrite` / `queryDdl`。
 `queryDdl` を分けているのは、MariaDB の DDL が暗黙コミットされ、取り消せないため。
 
-**未決定（ポリシーの強制方法）**: 今はフロントエンドだけで判定する（okzMongo と同じ方式）。行の追加・編集・削除は `TableView.tsx` の `guarded()` で判定し、警告は確認ダイアログ、禁止は実行しない。SQL をクエリパッドから直接実行できるため、バックエンドでも判定して強制するかを決める必要がある。ポリシーの設定画面はまだなく、`DEFAULT_POLICY` を使っている。
+**未決定（ポリシーの強制方法）**: 今はフロントエンドだけで判定する（okzMongo と同じ方式）。行の追加・編集・削除は `TableView.tsx` の `guarded()`、クエリパッドは `QueryPad.tsx` の `run()` で判定し、警告は確認ダイアログ、禁止は実行しない。フロント側の判定は迂回できるので、バックエンドでも判定して強制するかを決める必要がある。ポリシーの設定画面はまだなく、`DEFAULT_POLICY` を使っている。
 
 **行の書き込みの約束**: 主キーで行を特定する。主キーのないテーブルは編集・削除できない（追加は可能）。値は文字列でバインドし、数値列への代入は MariaDB の暗黙変換に任せる。BLOB 列は base64 表示のため、編集すると壊れる。編集フォームで BLOB 列を除外するのは未対応。
 
@@ -147,7 +150,9 @@ Linux デスクトップ（Tauri）の共通ルールに従う。`~/.claude/CLAU
 - MariaDB 接続（sqlx）、一覧取得、SQL 実行、セル値の JSON 化
 - 接続の追加・編集・削除、テスト接続、`connections.json` への保存（パスワードは AES-256-GCM で暗号化）
 - SSH トンネル経由の接続（鍵ファイル・パスワード、ホストキーの TOFU）
-- テーブルの中身の表示（50 行ずつ、前後のページ送り。閲覧専用。`fetch_table_page` は `SHOW COLUMNS` で列名を取り、0 件でも見出しを出す）
+- テーブルの中身の表示（50 行ずつ、前後のページ送り。`fetch_table_page` は `SHOW COLUMNS` で列名を取り、0 件でも見出しを出す）
+- 行の追加・編集・削除（主キーで特定。`TableView.tsx` の `guarded()` でポリシー判定）
+- クエリパッド（タブの「クエリ」。`execute_query` で SQL を実行。文の先頭キーワードで読み取り／queryWrite／queryDdl を判定：`lib/sqlOperation.ts`）と、クエリ履歴パネル（下の帯の「クエリ履歴」。直近 500 件）
 - サイドバーのツリー（接続 → DB → テーブル）、テーブル選択時の表示は仮
 - 環境別ポリシーの型と初期値
 - 4 段のレイアウトと掴みしろ（窓の外縁に重ねる。右端の縦スクロールは内側に寄せる）、サイドバー幅の変更（220〜600px、`okzrdb-sidebar-width` に保存）、配色
@@ -155,7 +160,6 @@ Linux デスクトップ（Tauri）の共通ルールに従う。`~/.claude/CLAU
 **まだのこと（優先順）**
 1. ポリシーの適用（UI の確認ダイアログと、必要ならバックエンドでの強制）
 2. 行の追加・編集・削除を、テーブル画面からできるようにする（v0.5.0 で完了。残りは下の未決定事項）
-3. クエリパッドと結果表示、履歴パネル
 4. インポート／エクスポート（全件）、DB ダンプ・リストア
 5. 多言語対応（今は日本語のみ）
 

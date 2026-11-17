@@ -6,6 +6,9 @@ import type { ConnectionConfig, Selection } from "./types";
 import About from "./components/About";
 import ConnectionForm from "./components/ConnectionForm";
 import PolicySettings from "./components/PolicySettings";
+import QueryLogPanel from "./components/QueryLogPanel";
+import type { QueryLogEntry } from "./components/QueryLogPanel";
+import QueryPad from "./components/QueryPad";
 import Sidebar from "./components/Sidebar";
 import TableView from "./components/TableView";
 import TitleBar, { EDGE, ResizeHandles } from "./components/TitleBar";
@@ -28,6 +31,15 @@ function loadSidebarWidth(): number {
 
 // 右端の縦スクロールバーは掴みしろ（EDGE px）の下に隠れるので、内容の右側を EDGE 分空ける
 
+// クエリ履歴は直近この件数まで保持する（okzMongo と同じ）
+const QUERY_LOG_MAX = 500;
+
+// テーブルのタブの中の表示（データ／クエリ）
+type SubTab = "data" | "query";
+
+// 識別子をバッククォートで囲む（初期のクエリに使う）
+const quoteIdent = (s: string) => "`" + s.replace(/`/g, "``") + "`";
+
 // 開いているタブはテーブル単位。タブの識別子
 const tabKey = (s: Selection) => `${s.connectionId}::${s.database ?? ""}::${s.table ?? ""}`;
 
@@ -41,6 +53,10 @@ export default function App() {
   // 開いているテーブルのタブ。切り替えても閉じるまで状態（読込済みのページ・入力）を保持する
   const [openTabs, setOpenTabs] = useState<Selection[]>([]);
   const [activeKey, setActiveKey] = useState<string | null>(null);
+  // タブごとの表示（データ／クエリ）。既定はデータ
+  const [subTabs, setSubTabs] = useState<Record<string, SubTab>>({});
+  const [queryLog, setQueryLog] = useState<QueryLogEntry[]>([]);
+  const [showQueryLog, setShowQueryLog] = useState(false);
   const [form, setForm] = useState<FormState>(null);
   const [showAbout, setShowAbout] = useState(false);
   const [showPolicy, setShowPolicy] = useState(false);
@@ -141,6 +157,11 @@ export default function App() {
   };
 
   const activeTab = openTabs.find((t) => tabKey(t) === activeKey) ?? null;
+  const activeSub: SubTab = (activeKey && subTabs[activeKey]) || "data";
+  const setActiveSub = (v: SubTab) => {
+    if (activeKey) setSubTabs((prev) => ({ ...prev, [activeKey]: v }));
+  };
+  const connectionNameOf = (id: string) => connections.find((c) => c.id === id)?.name ?? id;
   const activeConn = activeTab ? connections.find((c) => c.id === activeTab.connectionId) : null;
   const selectedConnection = connections.find((c) => c.id === selection?.connectionId);
 
@@ -267,7 +288,7 @@ export default function App() {
 
           {activeTab ? (
             <>
-              {/* サブタブ（データ／クエリ）。クエリは次の段階で実装 */}
+              {/* サブタブ（データ／クエリ） */}
               <div
                 style={{
                   display: "flex",
@@ -277,58 +298,59 @@ export default function App() {
                   flexShrink: 0,
                 }}
               >
-                <button
-                  style={{
-                    fontSize: 13,
-                    padding: "8px 18px",
-                    border: "none",
-                    borderRadius: 0,
-                    borderBottom: "2px solid var(--accent)",
-                    background: "none",
-                    color: "var(--accent)",
-                  }}
-                >
-                  データ
-                </button>
-                <button
-                  disabled
-                  title="クエリパッドは次の段階で実装します"
-                  style={{
-                    fontSize: 13,
-                    padding: "8px 18px",
-                    border: "none",
-                    borderRadius: 0,
-                    borderBottom: "2px solid transparent",
-                    background: "none",
-                    color: "var(--text-muted)",
-                  }}
-                >
-                  クエリ
-                </button>
+                {(["data", "query"] as const).map((v) => {
+                  const isOn = activeSub === v;
+                  return (
+                    <button
+                      key={v}
+                      onClick={() => setActiveSub(v)}
+                      style={{
+                        fontSize: 13,
+                        padding: "8px 18px",
+                        border: "none",
+                        borderRadius: 0,
+                        borderBottom: isOn ? "2px solid var(--accent)" : "2px solid transparent",
+                        background: "none",
+                        color: isOn ? "var(--accent)" : "var(--text-muted)",
+                      }}
+                    >
+                      {v === "data" ? "データ" : "クエリ"}
+                    </button>
+                  );
+                })}
               </div>
 
               {/* 開いている全タブを常時マウントし、非表示にするだけにする（読込済みデータや入力内容を保持） */}
-              {/* 右端は窓の掴みしろ（EDGE px）。縦スクロールバーをその内側に収めるため右を空ける */}
               <div style={{ flex: 1, overflow: "hidden", display: "flex", flexDirection: "column", minHeight: 0, paddingRight: EDGE }}>
                 {openTabs.map((tab) => {
                   const key = tabKey(tab);
+                  const isActive = key === activeKey;
+                  const sub = subTabs[key] ?? "data";
                   const env = connections.find((c) => c.id === tab.connectionId)?.environment ?? "development";
+                  const pane = (show: boolean): React.CSSProperties => ({
+                    display: isActive && show ? "flex" : "none",
+                    flex: 1,
+                    flexDirection: "column",
+                    overflow: "hidden",
+                    minHeight: 0,
+                  });
                   return (
                     <Fragment key={key}>
-                      <div
-                        style={{
-                          display: key === activeKey ? "flex" : "none",
-                          flex: 1,
-                          flexDirection: "column",
-                          overflow: "hidden",
-                          minHeight: 0,
-                        }}
-                      >
+                      <div style={pane(sub === "data")}>
                         <TableView
                           connectionId={tab.connectionId}
                           environment={env}
                           database={tab.database ?? ""}
                           table={tab.table ?? ""}
+                        />
+                      </div>
+                      <div style={pane(sub === "query")}>
+                        <QueryPad
+                          connectionId={tab.connectionId}
+                          database={tab.database ?? ""}
+                          environment={env}
+                          initialQuery={`SELECT * FROM ${quoteIdent(tab.database ?? "")}.${quoteIdent(tab.table ?? "")} LIMIT 100;`}
+                          onLog={(entry) => setQueryLog((prev) => [...prev, entry].slice(-QUERY_LOG_MAX))}
                         />
                       </div>
                     </Fragment>
@@ -357,6 +379,15 @@ export default function App() {
         </div>
       </div>
 
+      {showQueryLog && (
+        <QueryLogPanel
+          entries={queryLog}
+          connectionName={connectionNameOf}
+          onClear={() => setQueryLog([])}
+          onClose={() => setShowQueryLog(false)}
+        />
+      )}
+
       {/* 下の帯 */}
       <div
         style={{
@@ -375,6 +406,19 @@ export default function App() {
         <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
           {notice || (activeTab ? `${activeConn?.name ?? ""} ▸ ${activeTab.database} ▸ ${activeTab.table}` : "未接続")}
         </span>
+        <button
+          onClick={() => setShowQueryLog((v) => !v)}
+          style={{
+            background: "none",
+            border: "none",
+            cursor: "pointer",
+            fontSize: 11,
+            padding: "0 6px",
+            color: showQueryLog ? "var(--accent)" : "var(--text-muted)",
+          }}
+        >
+          クエリ履歴 ({queryLog.length})
+        </button>
         <span style={{ flex: 1 }} />
         <span>接続中: {connectedIds.size}</span>
       </div>
