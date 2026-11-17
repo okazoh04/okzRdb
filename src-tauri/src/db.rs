@@ -1,5 +1,6 @@
 //! MariaDB 接続と値の変換。Tauri コマンドから呼ばれる純粋な DB 層
 
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use base64::Engine;
@@ -231,6 +232,8 @@ pub struct TablePage {
     pub total: u64,
     pub offset: u64,
     pub limit: u64,
+    /// 主キーの列名（順序どおり）。空なら編集・削除できない
+    pub primary_key: Vec<String>,
 }
 
 /// 1 ページの最大行数（画面から要求される値の上限）
@@ -261,6 +264,8 @@ pub async fn fetch_table_page(
         .await
         .map_err(|e| e.to_string())?;
 
+    let primary_key = primary_key(&mut conn, database, table).await?;
+
     // limit・offset は u64 の数値なので文字列に埋め込んでも安全
     let sql = format!("SELECT * FROM {target} LIMIT {limit} OFFSET {offset}");
     let result = run_on(&mut conn, &sql).await?;
@@ -271,5 +276,111 @@ pub async fn fetch_table_page(
         total: total.max(0) as u64,
         offset,
         limit,
+        primary_key,
     })
+}
+
+/// 主キーの列名を順序どおりに返す（information_schema を参照）
+async fn primary_key(
+    conn: &mut MySqlConnection,
+    database: &str,
+    table: &str,
+) -> Result<Vec<String>, String> {
+    sqlx::query_scalar::<_, String>(
+        "SELECT CAST(COLUMN_NAME AS CHAR) FROM information_schema.KEY_COLUMN_USAGE \
+         WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND CONSTRAINT_NAME = 'PRIMARY' \
+         ORDER BY ORDINAL_POSITION",
+    )
+    .bind(database)
+    .bind(table)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(|e| e.to_string())
+}
+
+fn target_of(database: &str, table: &str) -> String {
+    format!("{}.{}", quote_ident(database), quote_ident(table))
+}
+
+/// 値は文字列（None は NULL）で受け取り、プレースホルダでバインドする。
+/// 数値列への代入は MariaDB の暗黙変換に任せる（厳格モードなら不正値はエラーになる）
+pub async fn insert_row(
+    pool: &MySqlPool,
+    database: &str,
+    table: &str,
+    values: &BTreeMap<String, Option<String>>,
+) -> Result<u64, String> {
+    if values.is_empty() {
+        return Err("値を 1 つ以上入力してください".to_string());
+    }
+    let cols = values.keys().map(|c| quote_ident(c)).collect::<Vec<_>>().join(", ");
+    let marks = vec!["?"; values.len()].join(", ");
+    let sql = format!("INSERT INTO {} ({cols}) VALUES ({marks})", target_of(database, table));
+    let mut q = sqlx::query(&sql);
+    for v in values.values() {
+        q = q.bind(v.clone());
+    }
+    let r = q.execute(pool).await.map_err(|e| e.to_string())?;
+    Ok(r.rows_affected())
+}
+
+/// 主キーで行を特定して更新する。key は主キーの列と値
+pub async fn update_row(
+    pool: &MySqlPool,
+    database: &str,
+    table: &str,
+    key: &BTreeMap<String, Option<String>>,
+    values: &BTreeMap<String, Option<String>>,
+) -> Result<u64, String> {
+    if key.is_empty() {
+        return Err("主キーが指定されていません".to_string());
+    }
+    if values.is_empty() {
+        return Ok(0);
+    }
+    let set = values
+        .keys()
+        .map(|c| format!("{} = ?", quote_ident(c)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let (wh, key_vals) = where_clause(key);
+    let sql = format!("UPDATE {} SET {set} WHERE {wh}", target_of(database, table));
+    let mut q = sqlx::query(&sql);
+    for v in values.values() {
+        q = q.bind(v.clone());
+    }
+    for v in key_vals {
+        q = q.bind(v);
+    }
+    let r = q.execute(pool).await.map_err(|e| e.to_string())?;
+    Ok(r.rows_affected())
+}
+
+/// 主キーで行を特定して削除する。1 行以外に一致したら、影響行数に関わらず呼び出し側で判断する
+pub async fn delete_row(
+    pool: &MySqlPool,
+    database: &str,
+    table: &str,
+    key: &BTreeMap<String, Option<String>>,
+) -> Result<u64, String> {
+    if key.is_empty() {
+        return Err("主キーが指定されていません".to_string());
+    }
+    let (wh, key_vals) = where_clause(key);
+    let sql = format!("DELETE FROM {} WHERE {wh}", target_of(database, table));
+    let mut q = sqlx::query(&sql);
+    for v in key_vals {
+        q = q.bind(v);
+    }
+    let r = q.execute(pool).await.map_err(|e| e.to_string())?;
+    Ok(r.rows_affected())
+}
+
+fn where_clause(key: &BTreeMap<String, Option<String>>) -> (String, Vec<Option<String>>) {
+    let wh = key
+        .keys()
+        .map(|c| format!("{} = ?", quote_ident(c)))
+        .collect::<Vec<_>>()
+        .join(" AND ");
+    (wh, key.values().cloned().collect())
 }

@@ -617,3 +617,91 @@ table.grid td.grid-empty {
   text-align: center;
   color: var(--text-muted);
 }
+
+/* ---- テーブル表示：行の操作 ---- */
+
+.tv-ok {
+  flex: none;
+  padding: 6px 10px;
+  color: var(--green);
+  font-size: 12px;
+}
+
+.tv-hint {
+  flex: none;
+  padding: 4px 10px;
+  color: var(--yellow);
+  font-size: 11px;
+}
+
+table.grid th.act-col,
+table.grid td.act-col {
+  position: sticky;
+  left: 0;
+  width: 1%;
+  padding: 2px 4px;
+  white-space: nowrap;
+  background: var(--bg2);
+}
+
+table.grid td.act-col {
+  background: var(--bg);
+}
+
+.row-btn {
+  width: 22px;
+  height: 20px;
+  padding: 0;
+  margin-right: 2px;
+  background: transparent;
+  font-size: 12px;
+}
+
+.row-btn.danger:hover:not(:disabled) {
+  background: var(--red);
+}
+
+/* 行の編集フォーム */
+
+.row-editor {
+  width: 560px;
+}
+
+.row-fields {
+  max-height: 60vh;
+  overflow: auto;
+  padding-right: 4px;
+}
+
+.row-fields .form-row > span {
+  width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: 'Consolas', 'Noto Sans Mono CJK JP', monospace;
+  font-size: 12px;
+}
+
+.null-toggle {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.null-toggle input {
+  width: 14px;
+  height: 14px;
+}
+
+.confirm {
+  width: 400px;
+}
+
+.confirm-message {
+  margin: 4px 0 0;
+  line-height: 1.6;
+  color: var(--text);
+}

@@ -16,6 +16,17 @@ export const api = {
     invoke<string[]>("list_tables", { connectionId, database }),
   fetchTablePage: (connectionId: string, database: string, table: string, offset: number, limit: number) =>
     invoke<TablePage>("fetch_table_page", { connectionId, database, table, offset, limit }),
+  insertRow: (connectionId: string, database: string, table: string, values: Record<string, string | null>) =>
+    invoke<number>("insert_row", { connectionId, database, table, values }),
+  updateRow: (
+    connectionId: string,
+    database: string,
+    table: string,
+    key: Record<string, string | null>,
+    values: Record<string, string | null>,
+  ) => invoke<number>("update_row", { connectionId, database, table, key, values }),
+  deleteRow: (connectionId: string, database: string, table: string, key: Record<string, string | null>) =>
+    invoke<number>("delete_row", { connectionId, database, table, key }),
   executeQuery: (connectionId: string, database: string | null, sql: string) =>
     invoke<QueryResult>("execute_query", { connectionId, database, sql }),
 };

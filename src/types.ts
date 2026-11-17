@@ -55,4 +55,6 @@ export interface TablePage {
   total: number;
   offset: number;
   limit: number;
+  /** 主キーの列名。空なら行の編集・削除はできない */
+  primaryKey: string[];
 }

@@ -179,6 +179,7 @@ export default function App() {
             <TableView
               key={`${selection.connectionId}/${selection.database}/${selection.table}`}
               connectionId={selection.connectionId}
+              environment={selectedConnection?.environment ?? "development"}
               database={selection.database}
               table={selection.table}
             />

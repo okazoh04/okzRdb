@@ -1,5 +1,7 @@
 //! フロントから `invoke()` で呼ばれるコマンド。ロジックは db.rs / ssh.rs / storage.rs に置く
 
+use std::collections::BTreeMap;
+
 use sqlx::MySqlPool;
 use tauri::State;
 
@@ -132,6 +134,50 @@ pub async fn fetch_table_page(
 ) -> Result<db::TablePage, String> {
     let pool = get_pool(&state, &connection_id).await?;
     db::fetch_table_page(&pool, &database, &table, offset, limit).await
+}
+
+/// 行を追加する。values は列名と値（None は NULL）。書き込みのポリシーはフロント側で判定する
+#[tauri::command]
+pub async fn insert_row(
+    state: State<'_, AppState>,
+    connection_id: String,
+    database: String,
+    table: String,
+    values: BTreeMap<String, Option<String>>,
+) -> Result<u64, String> {
+    let pool = get_pool(&state, &connection_id).await?;
+    db::insert_row(&pool, &database, &table, &values).await
+}
+
+/// 主キーで指定した行の、values の列を更新する
+#[tauri::command]
+pub async fn update_row(
+    state: State<'_, AppState>,
+    connection_id: String,
+    database: String,
+    table: String,
+    key: BTreeMap<String, Option<String>>,
+    values: BTreeMap<String, Option<String>>,
+) -> Result<u64, String> {
+    let pool = get_pool(&state, &connection_id).await?;
+    db::update_row(&pool, &database, &table, &key, &values).await
+}
+
+/// 主キーで指定した行を削除する。対象がなければエラーにする
+#[tauri::command]
+pub async fn delete_row(
+    state: State<'_, AppState>,
+    connection_id: String,
+    database: String,
+    table: String,
+    key: BTreeMap<String, Option<String>>,
+) -> Result<u64, String> {
+    let pool = get_pool(&state, &connection_id).await?;
+    let n = db::delete_row(&pool, &database, &table, &key).await?;
+    if n == 0 {
+        return Err("対象の行が見つかりませんでした（既に削除された可能性があります）".to_string());
+    }
+    Ok(n)
 }
 
 /// SQL を実行する。database を指定すると、その DB を選択してから実行する
