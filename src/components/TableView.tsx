@@ -4,12 +4,11 @@ import { api, errorText } from "../api";
 import { ENV_LABEL, OP_LABEL, policyLevel } from "../policy";
 import type { OperationKey } from "../policy";
 import type { EnvironmentTier, TablePage } from "../types";
+import { collectChanges, initFields, isTruncated } from "../lib/rowDraft";
+import type { CellValue, Field } from "../lib/rowDraft";
 import ConfirmDialog from "./ConfirmDialog";
-import RowEditor from "./RowEditor";
-import type { CellValue } from "./RowEditor";
 
 const PAGE_SIZE = 50;
-
 
 type Props = {
   connectionId: string;
@@ -18,7 +17,11 @@ type Props = {
   table: string;
 };
 
-type Editor = { mode: "insert" } | { mode: "update"; row: CellValue[] } | null;
+// 表の中で編集中の行：追加（先頭の入力行）か、既存の行（その行を入力欄にする）
+type Editing =
+  | { kind: "insert"; fields: Field[] }
+  | { kind: "update"; rowIndex: number; row: CellValue[]; fields: Field[] }
+  | null;
 
 type Pending = {
   op: OperationKey;
@@ -27,7 +30,7 @@ type Pending = {
   run: () => Promise<void>;
 } | null;
 
-// テーブルの中身を 50 行ずつ表示し、行の追加・編集・削除を行う。
+// テーブルの中身を 50 行ずつ表示し、表の中で行の追加・編集・削除を行う。
 // 書き込みは環境のポリシーで判定する：許可は即実行、警告は確認を出す、禁止は実行しない。
 // 親は接続・DB・テーブルごとに key を付けるため、テーブルを変えるとページは先頭に戻る
 export default function TableView({ connectionId, environment, database, table }: Props) {
@@ -36,7 +39,7 @@ export default function TableView({ connectionId, environment, database, table }
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
-  const [editor, setEditor] = useState<Editor>(null);
+  const [editing, setEditing] = useState<Editing>(null);
   const [pending, setPending] = useState<Pending>(null);
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const [busyText, setBusyText] = useState<string | null>(null);
@@ -79,18 +82,18 @@ export default function TableView({ connectionId, environment, database, table }
   // 書き込みを実行する。警告なら確認を挟む
   function guarded(op: OperationKey, message: string, run: () => Promise<void>, danger = false) {
     if (!allowed(op)) return;
-    const level = policyLevel(environment, op);
-    if (level === "warn") {
+    if (policyLevel(environment, op) === "warn") {
       setPending({ op, message, danger, run });
     } else {
       void run();
     }
   }
 
+  // 成功したら編集を閉じて表を読み直す。失敗したら入力を残す（入れた内容を失わないように）
   async function write(successText: string, fn: () => Promise<unknown>) {
     try {
       await fn();
-      setEditor(null);
+      setEditing(null);
       setNotice({ ok: true, text: successText });
       setReloadKey((k) => k + 1);
     } catch (e) {
@@ -98,7 +101,7 @@ export default function TableView({ connectionId, environment, database, table }
     }
   }
 
-  // 主キーの値で行を指す。主キーの列は ページの列名から探す
+  // 主キーの値で行を指す。主キーの列は、ページの列名から探す
   function keyOf(row: CellValue[]): Record<string, string | null> {
     const key: Record<string, string | null> = {};
     for (const col of page?.primaryKey ?? []) {
@@ -107,6 +110,63 @@ export default function TableView({ connectionId, environment, database, table }
       key[col] = v === null ? null : String(v);
     }
     return key;
+  }
+
+  function startInsert() {
+    if (!page || !allowed("insertRow")) return;
+    setNotice(null);
+    setEditing({ kind: "insert", fields: initFields(page.columns, null) });
+  }
+
+  function startUpdate(rowIndex: number, row: CellValue[]) {
+    if (!page || !allowed("updateRow")) return;
+    setNotice(null);
+    setEditing({ kind: "update", rowIndex, row, fields: initFields(page.columns, row) });
+  }
+
+  function setField(i: number, patch: Partial<Field>) {
+    setEditing((e) =>
+      e ? { ...e, fields: e.fields.map((f, j) => (j === i ? { ...f, ...patch, touched: true } : f)) } : e,
+    );
+  }
+
+  // 編集中の行を保存する（ポリシーで判定してから）
+  function saveEditing() {
+    if (!editing || !page) return;
+    const cols = page.columns;
+    if (editing.kind === "insert") {
+      const values = collectChanges("insert", cols, page.primaryKey, editing.fields, null);
+      if (Object.keys(values).length === 0) {
+        setNotice({ ok: false, text: "入力された列がありません" });
+        return;
+      }
+      guarded("insertRow", `${database}.${table} に行を追加します。`, () =>
+        write("行を追加しました", () => api.insertRow(connectionId, database, table, values)),
+      );
+      return;
+    }
+    const values = collectChanges("update", cols, page.primaryKey, editing.fields, editing.row);
+    if (Object.keys(values).length === 0) {
+      setEditing(null);
+      return;
+    }
+    const key = keyOf(editing.row);
+    guarded("updateRow", `${database}.${table} の行を更新します。`, () =>
+      write("行を更新しました", () => api.updateRow(connectionId, database, table, key, values)),
+    );
+  }
+
+  function askDelete(row: CellValue[]) {
+    const key = keyOf(row);
+    const keyText = Object.entries(key)
+      .map(([k, v]) => `${k} = ${v ?? "NULL"}`)
+      .join(", ");
+    guarded(
+      "deleteRow",
+      `${database}.${table} の行（${keyText}）を削除します。元に戻せません。`,
+      () => write("行を削除しました", () => api.deleteRow(connectionId, database, table, key)),
+      true,
+    );
   }
 
   // 全件エクスポート（件数の上限なし）。読み取りなのでポリシーの対象外
@@ -154,30 +214,53 @@ export default function TableView({ connectionId, environment, database, table }
     );
   }
 
-  function openInsert() {
-    if (!allowed("insertRow")) return;
-    setNotice(null);
-    setEditor({ mode: "insert" });
-  }
-
-  function openUpdate(row: CellValue[]) {
-    if (!allowed("updateRow")) return;
-    setNotice(null);
-    setEditor({ mode: "update", row });
-  }
-
-  function askDelete(row: CellValue[]) {
-    const key = keyOf(row);
-    const keyText = Object.entries(key)
-      .map(([k, v]) => `${k} = ${v ?? "NULL"}`)
-      .join(", ");
-    guarded(
-      "deleteRow",
-      `${database}.${table} の行（${keyText}）を削除します。元に戻せません。`,
-      () => write("行を削除しました", () => api.deleteRow(connectionId, database, table, key)),
-      true,
+  // 表の中の入力欄（1 セル分）。主キーと切り詰めた値は、既存の行では編集できない
+  function cellEditor(i: number, col: string) {
+    if (!editing || !page) return null;
+    const f = editing.fields[i];
+    const isUpdate = editing.kind === "update";
+    const original = isUpdate ? editing.row[i] : null;
+    const locked = isUpdate && (page.primaryKey.includes(col) || isTruncated(original));
+    return (
+      <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+        <input
+          autoFocus={i === 0}
+          value={f.isNull ? "" : f.value}
+          disabled={f.isNull || locked}
+          placeholder={f.isNull ? "NULL" : isUpdate ? "" : "（未入力なら既定値）"}
+          title={locked ? (isTruncated(original) ? "長い値のため、ここでは編集できません" : "主キーは編集できません") : undefined}
+          onChange={(e) => setField(i, { value: e.target.value, isNull: false })}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") saveEditing();
+            if (e.key === "Escape") setEditing(null);
+          }}
+          style={{ width: "100%", minWidth: 80 }}
+        />
+        <label title="NULL にする" style={{ display: "flex", alignItems: "center", gap: 2, flex: "none", fontSize: 10, color: "var(--text-muted)" }}>
+          <input
+            type="checkbox"
+            checked={f.isNull}
+            disabled={locked}
+            onChange={(e) => setField(i, { isNull: e.target.checked })}
+            style={{ width: 12, height: 12 }}
+          />
+          NULL
+        </label>
+      </div>
     );
   }
+
+  // 編集中の行の操作（保存・取り消し）
+  const editActions = (
+    <>
+      <button className="row-btn" title="保存（Enter）" onClick={saveEditing} style={{ color: "var(--green)" }}>
+        ✔
+      </button>
+      <button className="row-btn" title="取り消し（Esc）" onClick={() => setEditing(null)}>
+        ✕
+      </button>
+    </>
+  );
 
   return (
     <div className="table-view">
@@ -192,7 +275,7 @@ export default function TableView({ connectionId, environment, database, table }
           {busyText && <span className="tv-loading"> {busyText}</span>}
         </span>
         <span className="spacer" />
-        <button className="primary" onClick={openInsert} disabled={!page}>
+        <button className="primary" onClick={startInsert} disabled={!page || editing !== null}>
           ＋ 行を追加
         </button>
         <button onClick={() => void exportTable()} disabled={!page || busyText !== null}>
@@ -236,73 +319,69 @@ export default function TableView({ connectionId, environment, database, table }
               </tr>
             </thead>
             <tbody>
-              {page.rows.length === 0 && (
+              {editing?.kind === "insert" && (
+                <tr className="editing">
+                  <td className="act-col">{editActions}</td>
+                  {page.columns.map((c, i) => (
+                    <td key={c}>{cellEditor(i, c)}</td>
+                  ))}
+                </tr>
+              )}
+              {page.rows.length === 0 && editing?.kind !== "insert" && (
                 <tr>
                   <td className="grid-empty" colSpan={page.columns.length + 1}>
                     データがありません
                   </td>
                 </tr>
               )}
-              {page.rows.map((row, i) => (
-                <tr key={i}>
-                  <td className="act-col">
-                    <button
-                      className="row-btn"
-                      title={hasKey ? "この行を編集" : "主キーがないため編集できません"}
-                      disabled={!hasKey}
-                      onClick={() => openUpdate(row)}
-                    >
-                      ✎
-                    </button>
-                    <button
-                      className="row-btn danger"
-                      title={hasKey ? "この行を削除" : "主キーがないため削除できません"}
-                      disabled={!hasKey}
-                      onClick={() => askDelete(row)}
-                    >
-                      🗑
-                    </button>
-                  </td>
-                  {row.map((v, j) =>
-                    v === null ? (
-                      <td key={j} className="null">
-                        NULL
-                      </td>
-                    ) : (
-                      <td key={j} title={String(v)}>
-                        {String(v)}
-                      </td>
-                    ),
-                  )}
-                </tr>
-              ))}
+              {page.rows.map((row, i) => {
+                if (editing?.kind === "update" && editing.rowIndex === i) {
+                  return (
+                    <tr key={i} className="editing">
+                      <td className="act-col">{editActions}</td>
+                      {page.columns.map((c, j) => (
+                        <td key={c}>{cellEditor(j, c)}</td>
+                      ))}
+                    </tr>
+                  );
+                }
+                return (
+                  <tr key={i}>
+                    <td className="act-col">
+                      <button
+                        className="row-btn"
+                        title={hasKey ? "この行を編集" : "主キーがないため編集できません"}
+                        disabled={!hasKey || editing !== null}
+                        onClick={() => startUpdate(i, row)}
+                      >
+                        ✎
+                      </button>
+                      <button
+                        className="row-btn danger"
+                        title={hasKey ? "この行を削除" : "主キーがないため削除できません"}
+                        disabled={!hasKey || editing !== null}
+                        onClick={() => askDelete(row)}
+                      >
+                        🗑
+                      </button>
+                    </td>
+                    {row.map((v, j) =>
+                      v === null ? (
+                        <td key={j} className="null">
+                          NULL
+                        </td>
+                      ) : (
+                        <td key={j} title={String(v)}>
+                          {String(v)}
+                        </td>
+                      ),
+                    )}
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
-      )}
-
-      {editor && page && (
-        <RowEditor
-          mode={editor.mode}
-          columns={page.columns}
-          primaryKey={page.primaryKey}
-          initial={editor.mode === "update" ? editor.row : null}
-          onCancel={() => setEditor(null)}
-          onSubmit={(values) => {
-            if (editor.mode === "insert") {
-              guarded("insertRow", `${database}.${table} に行を追加します。`, () =>
-                write("行を追加しました", () => api.insertRow(connectionId, database, table, values)),
-              );
-            } else {
-              const row = editor.row;
-              guarded("updateRow", `${database}.${table} の行を更新します。`, () =>
-                write("行を更新しました", () =>
-                  api.updateRow(connectionId, database, table, keyOf(row), values),
-                ),
-              );
-            }
-          }}
-        />
       )}
 
       {pending && (

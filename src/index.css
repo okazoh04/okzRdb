@@ -480,3 +480,15 @@ table.grid td.act-col {
 .policy-table tr {
   border-top: 1px solid var(--border);
 }
+
+/* 表の中で編集中の行 */
+table.grid tr.editing td {
+  background: var(--surface);
+  padding: 3px 6px;
+}
+
+table.grid tr.editing input {
+  height: 22px;
+  padding: 0 6px;
+  font-family: 'JetBrains Mono', 'Fira Code', monospace;
+}

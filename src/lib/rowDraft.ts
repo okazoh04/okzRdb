@@ -1,0 +1,48 @@
+// 行の編集（表の中の入力欄）で使う、入力状態と変更の計算
+
+export type CellValue = string | number | boolean | null;
+
+/** 1 セル分の入力状態 */
+export type Field = { value: string; isNull: boolean; touched: boolean };
+
+/** 表示用に切り詰めた値か（先頭だけなので、編集すると全体を壊す） */
+export function isTruncated(v: CellValue | undefined): boolean {
+  if (typeof v !== "string") return false;
+  return /^<\d+ bytes>$/.test(v) || (v.endsWith("…") && [...v].length === 1001);
+}
+
+/** 行の元の値から、入力状態を作る（追加のときは row を null にする） */
+export function initFields(columns: string[], row: CellValue[] | null): Field[] {
+  return columns.map((_, i) => {
+    const v = row ? row[i] : null;
+    return { value: v === null || v === undefined ? "" : String(v), isNull: v === null, touched: false };
+  });
+}
+
+/**
+ * 送る変更を作る。
+ * 追加：触った列だけ（触らない列は DB の既定値に任せる）。
+ * 更新：元の値から変えた列だけ。主キーの列と、切り詰めた値の列は送らない。
+ */
+export function collectChanges(
+  mode: "insert" | "update",
+  columns: string[],
+  primaryKey: string[],
+  fields: Field[],
+  original: CellValue[] | null,
+): Record<string, string | null> {
+  const out: Record<string, string | null> = {};
+  columns.forEach((col, i) => {
+    const f = fields[i];
+    if (mode === "insert") {
+      if (!f.touched) return;
+      out[col] = f.isNull ? null : f.value;
+      return;
+    }
+    if (primaryKey.includes(col) || isTruncated(original ? original[i] : null)) return;
+    const before = original && original[i] !== null && original[i] !== undefined ? String(original[i]) : null;
+    const next = f.isNull ? null : f.value;
+    if (next !== before) out[col] = next;
+  });
+  return out;
+}
