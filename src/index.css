@@ -165,10 +165,10 @@ button.winbtn svg {
 
 /* ---- okzRdb 固有：フレームの掴みしろ位置は App.tsx の ResizeHandles（TitleBar.tsx）で決める ---- */
 
-/* 窓の外側 5px の余白（掴みしろの帯を置く場所）。コンテンツはこの内側に収める */
+/* 窓の全体（外側の余白は取らない。掴みしろは窓の外縁に重ねる：okzMongo v0.22.1 と同じ） */
 .app-root {
   height: 100vh;
-  padding: 5px;
+  padding: 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;

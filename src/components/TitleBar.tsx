@@ -10,9 +10,9 @@ interface Props {
   breadcrumb?: ReactNode;
 }
 
-// 掴みしろ。外側 5px の余白（.app-root の padding）の中だけに置き、コンテンツとは重ねない。
-// 角は 10px の帯を 2 本（横の帯と縦の帯）に分けて、帯の中に収める
-const EDGE = 5;
+// 掴みしろは窓の外縁 EDGE px に重ねる（枠の見た目は変えない）。
+// 縦スクロールバーが右端に来ると覆われて掴めなくなるので、右端に接する縦スクロールの要素は EDGE 分内側に寄せる（App.tsx の本体）
+export const EDGE = 5;
 const CORNER = 10;
 
 const RESIZE_HANDLES: { dir: ResizeDirection; style: CSSProperties }[] = [
@@ -20,23 +20,19 @@ const RESIZE_HANDLES: { dir: ResizeDirection; style: CSSProperties }[] = [
   { dir: "South", style: { bottom: 0, left: CORNER, right: CORNER, height: EDGE, cursor: "ns-resize" } },
   { dir: "West", style: { left: 0, top: CORNER, bottom: CORNER, width: EDGE, cursor: "ew-resize" } },
   { dir: "East", style: { right: 0, top: CORNER, bottom: CORNER, width: EDGE, cursor: "ew-resize" } },
-  { dir: "NorthWest", style: { top: 0, left: 0, width: CORNER, height: EDGE, cursor: "nwse-resize" } },
-  { dir: "NorthWest", style: { top: 0, left: 0, width: EDGE, height: CORNER, cursor: "nwse-resize" } },
-  { dir: "NorthEast", style: { top: 0, right: 0, width: CORNER, height: EDGE, cursor: "nesw-resize" } },
-  { dir: "NorthEast", style: { top: 0, right: 0, width: EDGE, height: CORNER, cursor: "nesw-resize" } },
-  { dir: "SouthEast", style: { bottom: 0, right: 0, width: CORNER, height: EDGE, cursor: "nwse-resize" } },
-  { dir: "SouthEast", style: { bottom: 0, right: 0, width: EDGE, height: CORNER, cursor: "nwse-resize" } },
-  { dir: "SouthWest", style: { bottom: 0, left: 0, width: CORNER, height: EDGE, cursor: "nesw-resize" } },
-  { dir: "SouthWest", style: { bottom: 0, left: 0, width: EDGE, height: CORNER, cursor: "nesw-resize" } },
+  { dir: "NorthWest", style: { top: 0, left: 0, width: CORNER, height: CORNER, cursor: "nwse-resize" } },
+  { dir: "NorthEast", style: { top: 0, right: 0, width: CORNER, height: CORNER, cursor: "nesw-resize" } },
+  { dir: "SouthWest", style: { bottom: 0, left: 0, width: CORNER, height: CORNER, cursor: "nesw-resize" } },
+  { dir: "SouthEast", style: { bottom: 0, right: 0, width: CORNER, height: CORNER, cursor: "nwse-resize" } },
 ];
 
-/** 窓の枠を掴んで大きさを変える帯（端と四隅）。コンテンツには重ならない */
+/** 窓の枠を掴んで大きさを変える帯（端と四隅）。窓の外縁に重ねる */
 export function ResizeHandles() {
   return (
     <>
-      {RESIZE_HANDLES.map(({ dir, style }, i) => (
+      {RESIZE_HANDLES.map(({ dir, style }) => (
         <div
-          key={`${dir}-${i}`}
+          key={dir}
           style={{ position: "fixed", zIndex: 9000, ...style }}
           onMouseDown={(e) => {
             if (e.button === 0) void getCurrentWindow().startResizeDragging(dir);

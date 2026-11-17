@@ -8,7 +8,7 @@ import ConnectionForm from "./components/ConnectionForm";
 import PolicySettings from "./components/PolicySettings";
 import Sidebar from "./components/Sidebar";
 import TableView from "./components/TableView";
-import TitleBar, { ResizeHandles } from "./components/TitleBar";
+import TitleBar, { EDGE, ResizeHandles } from "./components/TitleBar";
 
 // サイドバーの幅（220〜600px）。localStorage に保存する（okzMongo と同じ作り）
 const SIDEBAR_MIN = 220;
@@ -25,6 +25,8 @@ function loadSidebarWidth(): number {
   }
   return SIDEBAR_DEFAULT;
 }
+
+// 右端の縦スクロールバーは掴みしろ（EDGE px）の下に隠れるので、内容の右側を EDGE 分空ける
 
 // 開いているタブはテーブル単位。タブの識別子
 const tabKey = (s: Selection) => `${s.connectionId}::${s.database ?? ""}::${s.table ?? ""}`;
@@ -306,7 +308,8 @@ export default function App() {
               </div>
 
               {/* 開いている全タブを常時マウントし、非表示にするだけにする（読込済みデータや入力内容を保持） */}
-              <div style={{ flex: 1, overflow: "hidden", display: "flex", flexDirection: "column", minHeight: 0 }}>
+              {/* 右端は窓の掴みしろ（EDGE px）。縦スクロールバーをその内側に収めるため右を空ける */}
+              <div style={{ flex: 1, overflow: "hidden", display: "flex", flexDirection: "column", minHeight: 0, paddingRight: EDGE }}>
                 {openTabs.map((tab) => {
                   const key = tabKey(tab);
                   const env = connections.find((c) => c.id === tab.connectionId)?.environment ?? "development";

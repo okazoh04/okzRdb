@@ -109,11 +109,12 @@ React UI
 **画面構成は okzMongo と双子にそろえる。** 新しい画面や部品は、作る前に okzMongo の同種の画面（`src/App.tsx`・`src/components/*.tsx`）を読み、構成・ボタンの置き場所・見た目を合わせる。違う場合は理由を CLAUDE.md に書く（例：DB の概念の違い）。
 
 - 構成：タイトルバー（現在地・⚙ポリシー・ⓘ About・窓の操作）／サイドバー（接続行と DB・テーブルの入れ子）／メイン（上端 4px の環境色、タブ帯、サブタブ）／下の帯。
-- 掴みしろは `components/TitleBar.tsx` の `ResizeHandles`。外側 5px の余白（`.app-root` の padding）の帯の中に置き、コンテンツとは重ねない（メモリの規則どおり）。okzMongo は重ねる実装のため、ここだけ違う。
+- 掴みしろは `components/TitleBar.tsx` の `ResizeHandles`。窓の外縁 `EDGE`（5px）に重ねる（okzMongo v0.22.1 と同じ。外側の余白は取らない）。角は 10px。右端に接する縦スクロール（テーブルの一覧など）は `EDGE` 分内側に寄せ、掴みしろに覆われないようにする。
+- 外側の余白（padding）を取ると、地色の違いで窓の周りに枠のような線が見える。このため余白は使わない。
 
 Linux デスクトップ（Tauri）の共通ルールに従う。`~/.claude/CLAUDE.md` の「デザインルール: Linux デスクトップアプリ（Tauri）」を参照。
 - Catppuccin Mocha 系のダークテーマ。色は `src/index.css` の `:root` の変数だけを使う。
-- タイトルバーは OS の枠を使わず（`decorations: false`）、自前で作る。掴みしろはアプリ外側 5px の余白に置く（コンテンツと重ねない）。
+- タイトルバーは OS の枠を使わず（`decorations: false`）、自前で作る。掴みしろは窓の外縁に重ね、右端の縦スクロールだけ内側に寄せる（okzMongo v0.22.1 と同じ）。
 - 外部 UI ライブラリは使わず、CSS Flexbox と CSS 変数で組む。
 
 **アイコン**: 紫の背景に濃色パネル、モチーフは表（2 列 × 3 行）、アクセントは朱（`#fab387`）。元データは `src-tauri/icons/source.svg`。一式は `npx tauri icon src-tauri/icons/source.svg -o <一時フォルダ>` で作り、`src-tauri/icons/` 直下にもともとあるファイルだけを上書きする。
