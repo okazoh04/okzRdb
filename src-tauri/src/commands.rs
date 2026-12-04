@@ -1,19 +1,19 @@
-//! フロントから `invoke()` で呼ばれるコマンド。ロジックは db.rs / ssh.rs / storage.rs に置く
+//! フロントから `invoke()` で呼ばれるコマンド。ロジックは db/ / ssh.rs / storage.rs に置く。
+//! DB には `db::Session` だけを通して触る（DB の種類やライブラリに依存しない）
 
 use std::collections::BTreeMap;
 
-use sqlx::MySqlPool;
+use std::path::PathBuf;
+
 use tauri::State;
 
-use crate::db::{self, ConnectionConfig, QueryResult};
-use crate::objects::{self, ObjectCounts, ObjectList};
+use crate::db::{
+    self, ConnectionConfig, ObjectCounts, ObjectList, QueryResult, SharedSession, TransferResult, UserAccount,
+};
 use crate::policy::{self, Level, Op, Policy};
-use crate::users::{self, UserAccount};
 use crate::ssh;
 use crate::state::AppState;
 use crate::storage;
-use crate::transfer::{self, TransferResult};
-use std::path::PathBuf;
 
 /// 操作が「禁止」なら止める。環境は接続 ID からバックエンドが引く（フロントの値は使わない）
 async fn enforce(state: &AppState, connection_id: &str, op: Op) -> Result<(), String> {
@@ -55,7 +55,7 @@ pub async fn list_connections(state: State<'_, AppState>) -> Result<Vec<Connecti
 }
 
 /// 接続設定を追加・更新して保存する。id が空なら新規に採番する。
-/// 更新した接続は開いていたプールとトンネルを閉じる（次回の接続から新しい設定を使う）
+/// 更新した接続は開いていた接続とトンネルを閉じる（次回の接続から新しい設定を使う）
 #[tauri::command]
 pub async fn save_connection(
     state: State<'_, AppState>,
@@ -87,7 +87,7 @@ pub async fn remove_connection(
     storage::save(&state.data_dir, &state.key, &list)
 }
 
-/// 接続テスト（プールは残さず、サーバーバージョンを返す）。保存前の確認に使う
+/// 接続テスト（接続は残さず、サーバーバージョンを返す）。保存前の確認に使う
 #[tauri::command]
 pub async fn test_connection(config: ConnectionConfig) -> Result<String, String> {
     let (host, port, tunnel) = ssh::open_route(&config).await?;
@@ -110,7 +110,7 @@ pub async fn connect(state: State<'_, AppState>, connection_id: String) -> Resul
         .ok_or_else(|| crate::errcode::coded("connectionNotFound", &[&connection_id]))?;
 
     let (host, port, tunnel) = ssh::open_route(&config).await?;
-    let pool = db::open_pool(&config, &host, port).await?;
+    let session = db::open(&config, &host, port).await?;
 
     if let (Some(t), Some(ssh_cfg)) = (&tunnel, &config.ssh) {
         if ssh_cfg.host_key_fingerprint.is_none() {
@@ -118,7 +118,7 @@ pub async fn connect(state: State<'_, AppState>, connection_id: String) -> Resul
         }
     }
 
-    if let Some(old) = state.pools.lock().await.insert(connection_id.clone(), pool) {
+    if let Some(old) = state.sessions.lock().await.insert(connection_id.clone(), session) {
         old.close().await;
     }
     match tunnel {
@@ -143,8 +143,8 @@ pub async fn list_databases(
     state: State<'_, AppState>,
     connection_id: String,
 ) -> Result<Vec<String>, String> {
-    let pool = get_pool(&state, &connection_id).await?;
-    db::list_databases(&pool).await
+    let session = get_session(&state, &connection_id).await?;
+    session.list_databases().await
 }
 
 #[tauri::command]
@@ -153,8 +153,8 @@ pub async fn list_tables(
     connection_id: String,
     database: String,
 ) -> Result<Vec<String>, String> {
-    let pool = get_pool(&state, &connection_id).await?;
-    db::list_tables(&pool, &database).await
+    let session = get_session(&state, &connection_id).await?;
+    session.list_tables(&database).await
 }
 
 /// テーブルの 1 ページを取得する（閲覧専用。ポリシーの対象外）
@@ -167,8 +167,8 @@ pub async fn fetch_table_page(
     offset: u64,
     limit: u64,
 ) -> Result<db::TablePage, String> {
-    let pool = get_pool(&state, &connection_id).await?;
-    db::fetch_table_page(&pool, &database, &table, offset, limit).await
+    let session = get_session(&state, &connection_id).await?;
+    session.fetch_table_page(&database, &table, offset, limit).await
 }
 
 /// 行を追加する。values は列名と値（None は NULL）。書き込みのポリシーはフロント側で判定する
@@ -181,8 +181,8 @@ pub async fn insert_row(
     values: BTreeMap<String, Option<String>>,
 ) -> Result<u64, String> {
     enforce(&state, &connection_id, Op::InsertRow).await?;
-    let pool = get_pool(&state, &connection_id).await?;
-    db::insert_row(&pool, &database, &table, &values).await
+    let session = get_session(&state, &connection_id).await?;
+    session.insert_row(&database, &table, &values).await
 }
 
 /// 指定した行（キーか行のハッシュ）の、values の列を更新する。対象がなければエラーにする
@@ -196,8 +196,8 @@ pub async fn update_row(
     values: BTreeMap<String, Option<String>>,
 ) -> Result<u64, String> {
     enforce(&state, &connection_id, Op::UpdateRow).await?;
-    let pool = get_pool(&state, &connection_id).await?;
-    let n = db::update_row(&pool, &database, &table, &row, &values).await?;
+    let session = get_session(&state, &connection_id).await?;
+    let n = session.update_row(&database, &table, &row, &values).await?;
     // 接続は FOUND_ROWS 付きなので、値が変わらなくても一致した行があれば 1 になる
     if n == 0 && !values.is_empty() {
         return Err(crate::errcode::coded("rowNotFound", &[]));
@@ -215,8 +215,8 @@ pub async fn delete_row(
     row: db::RowRef,
 ) -> Result<u64, String> {
     enforce(&state, &connection_id, Op::DeleteRow).await?;
-    let pool = get_pool(&state, &connection_id).await?;
-    let n = db::delete_row(&pool, &database, &table, &row).await?;
+    let session = get_session(&state, &connection_id).await?;
+    let n = session.delete_row(&database, &table, &row).await?;
     if n == 0 {
         return Err(crate::errcode::coded("rowNotFound", &[]));
     }
@@ -232,8 +232,8 @@ pub async fn drop_table(
     table: String,
 ) -> Result<(), String> {
     enforce(&state, &connection_id, Op::DropTable).await?;
-    let pool = get_pool(&state, &connection_id).await?;
-    db::drop_table(&pool, &database, &table).await
+    let session = get_session(&state, &connection_id).await?;
+    session.drop_table(&database, &table).await
 }
 
 /// テーブルの全行を削除する。ポリシーの「TRUNCATE」で判定する
@@ -245,8 +245,8 @@ pub async fn truncate_table(
     table: String,
 ) -> Result<(), String> {
     enforce(&state, &connection_id, Op::TruncateTable).await?;
-    let pool = get_pool(&state, &connection_id).await?;
-    db::truncate_table(&pool, &database, &table).await
+    let session = get_session(&state, &connection_id).await?;
+    session.truncate_table(&database, &table).await
 }
 
 /// テーブルの全件を NDJSON ファイルへ書き出す（件数の上限なし）
@@ -258,8 +258,8 @@ pub async fn export_table(
     table: String,
     path: String,
 ) -> Result<TransferResult, String> {
-    let pool = get_pool(&state, &connection_id).await?;
-    transfer::export_table(&pool, &database, &table, &PathBuf::from(path)).await
+    let session = get_session(&state, &connection_id).await?;
+    session.export_table(&database, &table, &PathBuf::from(path)).await
 }
 
 /// NDJSON ファイルの全行を、既存のテーブルへ挿入する
@@ -273,8 +273,8 @@ pub async fn import_table(
     commit_every: Option<u64>,
 ) -> Result<TransferResult, String> {
     enforce(&state, &connection_id, Op::ImportTable).await?;
-    let pool = get_pool(&state, &connection_id).await?;
-    transfer::import_table(&pool, &database, &table, &PathBuf::from(path), commit_every).await
+    let session = get_session(&state, &connection_id).await?;
+    session.import_table(&database, &table, &PathBuf::from(path), commit_every).await
 }
 
 /// DB の全テーブルを ZIP（定義とデータ）へ書き出す
@@ -285,8 +285,8 @@ pub async fn dump_database(
     database: String,
     path: String,
 ) -> Result<TransferResult, String> {
-    let pool = get_pool(&state, &connection_id).await?;
-    transfer::dump_database(&pool, &database, &PathBuf::from(path)).await
+    let session = get_session(&state, &connection_id).await?;
+    session.dump_database(&database, &PathBuf::from(path)).await
 }
 
 /// ダンプ（ZIP）から DB を戻す
@@ -298,8 +298,8 @@ pub async fn restore_database(
     path: String,
 ) -> Result<TransferResult, String> {
     enforce(&state, &connection_id, Op::RestoreDatabase).await?;
-    let pool = get_pool(&state, &connection_id).await?;
-    transfer::restore_database(&pool, &database, &PathBuf::from(path)).await
+    let session = get_session(&state, &connection_id).await?;
+    session.restore_database(&database, &PathBuf::from(path)).await
 }
 
 /// DB 内のビュー・ルーチン・トリガー・イベントの一覧（読み取り）
@@ -309,8 +309,8 @@ pub async fn list_objects(
     connection_id: String,
     database: String,
 ) -> Result<ObjectList, String> {
-    let pool = get_pool(&state, &connection_id).await?;
-    objects::list_objects(&pool, &database).await
+    let session = get_session(&state, &connection_id).await?;
+    session.list_objects(&database).await
 }
 
 /// 全 DB のオブジェクト件数（読み取り）
@@ -319,8 +319,8 @@ pub async fn count_objects(
     state: State<'_, AppState>,
     connection_id: String,
 ) -> Result<BTreeMap<String, ObjectCounts>, String> {
-    let pool = get_pool(&state, &connection_id).await?;
-    objects::count_objects(&pool).await
+    let session = get_session(&state, &connection_id).await?;
+    session.count_objects().await
 }
 
 /// オブジェクトの定義（SHOW CREATE）を読む（読み取り）
@@ -332,8 +332,8 @@ pub async fn show_definition(
     kind: String,
     name: String,
 ) -> Result<String, String> {
-    let pool = get_pool(&state, &connection_id).await?;
-    objects::show_definition(&pool, &database, &kind, &name).await
+    let session = get_session(&state, &connection_id).await?;
+    session.show_definition(&database, &kind, &name).await
 }
 
 /// オブジェクト（ビュー・ルーチン・トリガー・イベント）を削除する。ポリシーの「オブジェクトの削除」で判定する
@@ -346,8 +346,8 @@ pub async fn drop_object(
     name: String,
 ) -> Result<(), String> {
     enforce(&state, &connection_id, Op::DropObject).await?;
-    let pool = get_pool(&state, &connection_id).await?;
-    objects::drop_object(&pool, &database, &kind, &name).await
+    let session = get_session(&state, &connection_id).await?;
+    session.drop_object(&database, &kind, &name).await
 }
 
 /// サーバーのユーザー一覧（読み取り）
@@ -356,8 +356,8 @@ pub async fn list_users(
     state: State<'_, AppState>,
     connection_id: String,
 ) -> Result<Vec<UserAccount>, String> {
-    let pool = get_pool(&state, &connection_id).await?;
-    users::list_users(&pool).await
+    let session = get_session(&state, &connection_id).await?;
+    session.list_users().await
 }
 
 /// ユーザーの権限（SHOW GRANTS）を読む（読み取り）
@@ -368,8 +368,8 @@ pub async fn show_grants(
     user: String,
     host: String,
 ) -> Result<Vec<String>, String> {
-    let pool = get_pool(&state, &connection_id).await?;
-    users::show_grants(&pool, &user, &host).await
+    let session = get_session(&state, &connection_id).await?;
+    session.show_grants(&user, &host).await
 }
 
 /// アカウントを作る（ポリシーの「アカウントの変更」で判定）
@@ -382,8 +382,8 @@ pub async fn create_user(
     password: Option<String>,
 ) -> Result<(), String> {
     enforce(&state, &connection_id, Op::AccountChange).await?;
-    let pool = get_pool(&state, &connection_id).await?;
-    users::create_user(&pool, &user, &host, password.as_deref()).await
+    let session = get_session(&state, &connection_id).await?;
+    session.create_user(&user, &host, password.as_deref()).await
 }
 
 #[tauri::command]
@@ -394,8 +394,8 @@ pub async fn drop_user(
     host: String,
 ) -> Result<(), String> {
     enforce(&state, &connection_id, Op::AccountChange).await?;
-    let pool = get_pool(&state, &connection_id).await?;
-    users::drop_user(&pool, &user, &host).await
+    let session = get_session(&state, &connection_id).await?;
+    session.drop_user(&user, &host).await
 }
 
 #[tauri::command]
@@ -409,8 +409,8 @@ pub async fn grant_privileges(
     with_grant_option: bool,
 ) -> Result<(), String> {
     enforce(&state, &connection_id, Op::AccountChange).await?;
-    let pool = get_pool(&state, &connection_id).await?;
-    users::grant(&pool, &user, &host, &privileges, &object, with_grant_option).await
+    let session = get_session(&state, &connection_id).await?;
+    session.grant(&user, &host, &privileges, &object, with_grant_option).await
 }
 
 #[tauri::command]
@@ -423,8 +423,8 @@ pub async fn revoke_privileges(
     object: String,
 ) -> Result<(), String> {
     enforce(&state, &connection_id, Op::AccountChange).await?;
-    let pool = get_pool(&state, &connection_id).await?;
-    users::revoke(&pool, &user, &host, &privileges, &object).await
+    let session = get_session(&state, &connection_id).await?;
+    session.revoke(&user, &host, &privileges, &object).await
 }
 
 /// SQL を実行する。database を指定すると、その DB を選択してから実行する
@@ -438,14 +438,14 @@ pub async fn execute_query(
     if let Some(op) = policy::sql_operation(&sql) {
         enforce(&state, &connection_id, op).await?;
     }
-    let pool = get_pool(&state, &connection_id).await?;
-    db::execute(&pool, database.as_deref(), &sql).await
+    let session = get_session(&state, &connection_id).await?;
+    session.execute(database.as_deref(), &sql).await
 }
 
-/// プールとトンネルを閉じる（トンネルは Drop で止まる）
+/// 接続とトンネルを閉じる（トンネルは Drop で止まる）
 async fn close_connection(state: &State<'_, AppState>, id: &str) {
-    if let Some(pool) = state.pools.lock().await.remove(id) {
-        pool.close().await;
+    if let Some(session) = state.sessions.lock().await.remove(id) {
+        session.close().await;
     }
     state.tunnels.lock().await.remove(id);
 }
@@ -464,9 +464,9 @@ async fn record_host_key(state: &State<'_, AppState>, id: &str, fingerprint: &st
     }
 }
 
-async fn get_pool(state: &State<'_, AppState>, id: &str) -> Result<MySqlPool, String> {
+async fn get_session(state: &State<'_, AppState>, id: &str) -> Result<SharedSession, String> {
     state
-        .pools
+        .sessions
         .lock()
         .await
         .get(id)
@@ -482,6 +482,7 @@ mod tests {
         let cfg = ConnectionConfig {
             id: "c1".into(),
             name: "c1".into(),
+            kind: db::DbKind::Mariadb,
             environment: environment.into(),
             host: "h".into(),
             port: 3306,

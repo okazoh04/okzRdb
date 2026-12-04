@@ -1,4 +1,7 @@
-// Rust 側 (src-tauri/src/state.rs) の構造体と対応させる
+// Rust 側 (src-tauri/src/db/mod.rs など) の構造体と対応させる
+
+/** 接続先の DB の種類（Rust の `DbKind`）。今は MariaDB だけ */
+export type DbKind = "mariadb";
 
 /** 接続先の環境区分。操作ポリシーの列を決める */
 export type EnvironmentTier = "production" | "staging" | "development";
@@ -7,11 +10,13 @@ export interface ConnectionConfig {
   /** 接続ごとの一意 ID（バックエンドで採番） */
   id: string;
   name: string;
+  /** DB の種類。古い接続設定には無いので、バックエンドが MariaDB として補って返す */
+  kind: DbKind;
   environment: EnvironmentTier;
   host: string;
   port: number;
   username: string;
-  /** 平文で持つのは UI 内だけ。保存時は暗号化する（未実装） */
+  /** 平文で持つのは UI 内だけ。保存時はバックエンドが暗号化する */
   password: string;
   /** 省略時の既定データベース（空なら指定なし） */
   database: string | null;

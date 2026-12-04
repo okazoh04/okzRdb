@@ -9,24 +9,17 @@ use std::path::Path;
 
 use base64::Engine;
 use futures_util::TryStreamExt;
-use serde::Serialize;
 use serde_json::{Map, Value};
 use sqlx::mysql::MySqlArguments;
 use sqlx::query::Query;
 use sqlx::{Column, MySql, MySqlConnection, MySqlPool, Row, TypeInfo};
 
-use crate::db::{bytes_as_text, decode_cell, quote_ident};
+use super::query::{bytes_as_text, decode_cell, quote_ident};
+use crate::db::TransferResult;
 
 /// 1 回の INSERT に入れる最大の列×行の数（MariaDB のプレースホルダ上限に余裕を持たせる）
 const MAX_PLACEHOLDERS: usize = 60_000;
 const MAX_BATCH_ROWS: usize = 1000;
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TransferResult {
-    pub tables: u64,
-    pub rows: u64,
-}
 
 fn es<E: std::fmt::Display>(e: E) -> String {
     e.to_string()

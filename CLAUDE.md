@@ -62,7 +62,7 @@ scripts/test-db.sh status | shell | clean   # 状態 / クライアントで接�
 ```
 React UI
   └─ invoke("コマンド名", { ... })  ─→  Tauri IPC
-       └─ src-tauri/src/commands.rs  ─→  src-tauri/src/db.rs  ─→  MariaDB
+       └─ src-tauri/src/commands.rs  ─→  db::Session（db/mod.rs）  ─→  db/mariadb/*  ─→  MariaDB
 ```
 
 フロントからの通信は `@tauri-apps/api/core` の `invoke()` のみ。HTTP / WebSocket は使わない。
@@ -72,17 +72,26 @@ React UI
 | ファイル | 役割 |
 |---|---|
 | `lib.rs` | `setup` で データフォルダ・暗号鍵・接続設定を読み込み `AppState` を登録。`generate_handler![]` でコマンド登録 |
-| `state.rs` | `AppState`（接続 ID → `MySqlPool`、保存済みの接続設定、データフォルダ、暗号鍵） |
-| `commands.rs` | フロントから呼ばれるコマンド。薄く保ち、ロジックは `db.rs` / `storage.rs` に置く |
-| `db.rs` | 接続（`MySqlConnectOptions`）、接続テスト、一覧取得、SQL 実行、セル値の JSON 化。接続先の host/port は引数で受ける（SSH 経由ならトンネルのローカルポート） |
+| `state.rs` | `AppState`（接続 ID → `SharedSession`（開いている接続）、保存済みの接続設定、データフォルダ、暗号鍵） |
+| `commands.rs` | フロントから呼ばれるコマンド。薄く保ち、ロジックは `db/` / `storage.rs` に置く。DB には `Session` トレイトだけで触る |
+| `db/mod.rs` | DB の種類によらない窓口。`DbKind`・`ConnectionConfig`・共通の結果の型（`QueryResult`・`TablePage`・`RowKey`・`RowRef`・`TransferResult`・`ObjectList`・`UserAccount` など）・上限の定数、`Session` トレイト、種類で振り分ける `test_connection` / `open` |
+| `db/mariadb/mod.rs` | MariaDB の `Session` 実装（`MariaDb`。中身は `MySqlPool`）。各メソッドは下の 4 つのファイルの関数を呼ぶだけ |
+| `db/mariadb/query.rs` | 接続（`MySqlConnectOptions`）、接続テスト、一覧取得、SQL 実行、セル値の JSON 化、テーブルの表示と行の書き込み。接続先の host/port は引数で受ける（SSH 経由ならトンネルのローカルポート） |
 | `ssh.rs` | SSH トンネル（russh 0.46）。`127.0.0.1` の空きポート → サーバー側の DB へ転送。`Tunnel` は Drop で停止。ホストキーは TOFU（初回に記録、変われば拒否） |
 | `storage.rs` | `connections.json` の読み書き。パスワードは暗号化して書き、読むときに復号する |
 | `crypto.rs` | AES-256-GCM。暗号鍵は `key.bin`（0600）。暗号化済みは `enc:` で始まる Base64 |
 | `policy.rs` | 環境別ポリシー（`policy.json`）の読み書き・既定値・不足項目の補完（`fill_missing`）、操作の判定 `enforce` |
-| `transfer.rs` | NDJSON の全件入出力、DB のダンプ（ZIP）・リストア。バイナリ列は `{"$binary": base64}`。インポートは 1 トランザクション、INSERT はまとめて送る |
-| `objects.rs` | テーブル以外のオブジェクト（ビュー・ルーチン・トリガー・イベント）の一覧・件数・定義（SHOW CREATE）・削除 |
-| `users.rs` | ユーザー一覧（mysql.user）、権限（SHOW GRANTS）、作成・削除・付与・取り消し。権限と対象は検証してから SQL にする |
+| `db/mariadb/transfer.rs` | NDJSON の全件入出力、DB のダンプ（ZIP）・リストア。バイナリ列は `{"$binary": base64}`。インポートは 1 トランザクション、INSERT はまとめて送る |
+| `db/mariadb/objects.rs` | テーブル以外のオブジェクト（ビュー・ルーチン・トリガー・イベント）の一覧・件数・定義（SHOW CREATE）・削除 |
+| `db/mariadb/users.rs` | ユーザー一覧（mysql.user）、権限（SHOW GRANTS）、作成・削除・付与・取り消し。権限と対象は検証してから SQL にする |
 | `errcode.rs` | Rust からユーザー向けのエラーを「種類と引数」で返す。文はフロントの辞書 `errors` |
+
+**DB の抽象化（v0.19.1）**: 他の DB を足せるように、DB のライブラリ（sqlx）に触れるのは `db/<種類>/` の中だけにしている。
+- コマンドは `state.sessions` から `SharedSession`（`Arc<dyn Session>`）を取り出し、トレイトのメソッドを呼ぶ。`sqlx` を `use` してよいのは `db/mariadb/` と `live_tests.rs` だけ。
+- 接続設定の `kind`（`DbKind`。JSON では `"mariadb"`）で実装を選ぶ。`kind` の無い古い `connections.json` は MariaDB として読む（`#[serde(default)]`。テストあり）。
+- **新しい DB を足す手順**: ① `DbKind` に値を足す（フロントの `types.ts` の `DbKind` も）② `db/<種類>/mod.rs` に `test_connection` と、`Session` を実装した型を返す `open` を作る ③ `db/mod.rs` の `test_connection` / `open` の `match` に足す（足し忘れはコンパイルエラー）④ 接続フォームに種類の選択と既定のポートを足す。
+- 値の約束は `Session` のコメントにある（セルの JSON 化、行の値は文字列で受ける、エラーの形）。画面はこれを前提にしているので、どの DB でも守る。
+- まだ MariaDB 寄りのところ：`Session` のメソッドの形（ユーザーは `user@host`、オブジェクトの種類にイベントがある、権限の一覧）、クエリパッドの文の判定（`policy::sql_operation`）、画面（ユーザーと権限・オブジェクトの表示を DB の種類で出し分ける仕組みはまだない）。2 つ目の DB を足すときに、その DB に合わせて見直す。
 
 **現在のコマンド**
 - 接続: `list_connections` / `save_connection` / `remove_connection` / `test_connection` / `connect` / `disconnect`
@@ -97,7 +106,7 @@ React UI
 
 **保存先**: `app_data_dir()`（Linux では `~/.local/share/info.okazoh.okzrdb/`）に `connections.json` と `key.bin`。鍵を失うと保存済みパスワードは復号できない。`key.bin` が壊れている場合は作り直さず起動を止める。
 
-**値の変換（`db.rs` の `decode_cell`）**: 型名で振り分けて JSON 値にする。整数（YEAR を含む）は数値、浮動小数は数値、BIT は base64 文字列、それ以外（DECIMAL・DATETIME・JSON・TEXT など）は文字列。読めない型は `<型名>` と表示する。
+**値の変換（`db/mariadb/query.rs` の `decode_cell`）**: 型名で振り分けて JSON 値にする。整数（YEAR を含む）は数値、浮動小数は数値、BIT は base64 文字列、それ以外（DECIMAL・DATETIME・JSON・TEXT など）は文字列。読めない型は `<型名>` と表示する。
 - **テキストプロトコル（`sqlx::raw_sql`）で読んだ行が前提**。バイナリプロトコル（`sqlx::query`）では DATETIME などが文字列で届かない。エクスポート・ダンプも `raw_sql` で読む。
 - sqlx の型の照合は YEAR・BIT・DECIMAL などを受け付けないため、`try_get_unchecked` で読む。
 - **sqlx は照合順序が `_bin` の文字列列（JSON 型を含む）を BLOB・VARBINARY と名付ける**（文字セットを公開していないので見分けられない）。このため BLOB・BINARY 系は中身で決める：正しい UTF-8 で制御文字（タブ・改行を除く）がなければ文字列、そうでなければ base64（`bytes_as_text`）。接続は utf8mb4 なので、文字列で書き戻しても同じバイト列になる。エクスポートも同じ規則で、文字列にならない値だけ `{"$binary": ...}` にする。
@@ -152,7 +161,7 @@ React UI
 **ポリシーの強制（v0.9.0 で決定）**: 正は Rust 側の `policy.json`（`policy.rs`）。判定はバックエンドで行い、**「禁止」は必ず止める**。環境は接続 ID からバックエンドが引く（フロントの値は使わない）。対象は `insert_row` / `update_row` / `delete_row` / `import_table` / `restore_database` / `drop_object`、ユーザーの作成・削除・権限の付与と取り消し（`accountChange`）と、`execute_query` の SQL（`sql_operation` で文の種類を判定）。「警告」は確認ダイアログ（フロント）で扱う。フロントの `policy.ts` は表示と事前確認のための写しで、`loadPolicy()` で起動時に読み、設定画面の保存で `set_policy` に送る。
 
 **行の書き込みの約束**: 値は文字列でバインドし、数値列への代入は MariaDB の暗黙変換に任せる。
-- **行の特定（`db.rs` の `RowKey`、v0.16.0）**: 主キー → 全列が NOT NULL の UNIQUE キー（列の少ないもの、同数なら名前順）→ 行の全列のハッシュ、の順にバックエンドが選ぶ。画面は `RowRef`（キーの値か、行のハッシュ）で行を指し、バックエンドはテーブルのキーと種類・列が合わなければ `rowKeyMismatch` で拒否する（一意でない列の組で指すと複数行が変わるため）。キーの列は表の中で編集できない。
+- **行の特定（`db/mod.rs` の `RowKey`、選び方は `db/mariadb/query.rs`。v0.16.0）**: 主キー → 全列が NOT NULL の UNIQUE キー（列の少ないもの、同数なら名前順）→ 行の全列のハッシュ、の順にバックエンドが選ぶ。画面は `RowRef`（キーの値か、行のハッシュ）で行を指し、バックエンドはテーブルのキーと種類・列が合わなければ `rowKeyMismatch` で拒否する（一意でない列の組で指すと複数行が変わるため）。キーの列は表の中で編集できない。
 - **行のハッシュ（試行中）**: `MD5(CONCAT_WS(',', IFNULL(HEX(CAST(列 AS BINARY)), '-'), …))`。格納されたバイト列から作るので、長い値の切り詰め・BLOB・浮動小数の誤差に左右されない。`fetch_table_page` が各行のハッシュを `rowHashes` で返し、更新・削除は `WHERE ハッシュ = ? LIMIT 1`。全列が同じ行が複数あれば 1 行だけが変わる（どれでも結果は同じ）。表示後にほかで変わった行は一致せず `rowNotFound` になる。欠点：毎回テーブル全体を読むので、巨大なテーブルでは遅い。
 - 更新・削除で 0 行なら `rowNotFound`（接続は FOUND_ROWS 付きなので、値が変わらなくても一致すれば 1 行）。
 - **バイナリ列（BLOB・BINARY・BIT 系。`SHOW COLUMNS` の型で判定）は表の中では書き込めない**（v0.15.3）。表示は base64 なので、そのまま書くと壊れるため。画面は入力欄を止め（`TablePage.binaryColumns`）、バックエンドも `binaryNotEditable` で止める。編集は SQL で行う。
@@ -197,7 +206,7 @@ Linux デスクトップ（Tauri）の共通ルールに従う。`~/.claude/CLAU
 
 ### バージョニング
 
-`major.minor.patch`。不具合修正・内部整理は patch、小規模な機能追加は minor、大規模な改訂は major。`package.json`・`src-tauri/Cargo.toml`・`src-tauri/tauri.conf.json` の 3 か所を揃えて上げる。現在は `0.19.0`（SSH エージェント認証を足した）。
+`major.minor.patch`。不具合修正・内部整理は patch、小規模な機能追加は minor、大規模な改訂は major。`package.json`・`src-tauri/Cargo.toml`・`src-tauri/tauri.conf.json` の 3 か所を揃えて上げる。現在は `0.19.1`（DB の扱いを `Session` トレイトで抽象化した）。
 
 ### Git
 
@@ -218,7 +227,7 @@ Linux デスクトップ（Tauri）の共通ルールに従う。`~/.claude/CLAU
 - SSH トンネル経由の接続（鍵ファイル・パスワード・SSH エージェント、ホストキーの TOFU）
 - テーブルの中身の表示（50 行ずつ、前後のページ送り。`fetch_table_page` は `SHOW COLUMNS` で列名を取り、0 件でも見出しを出す）
 - 行の追加・編集・削除。編集は表の中で行う（✎ でその行のセルが入力欄になり、✔ か Enter で保存、✕ か Esc で取り消し）。追加は表の先頭に入力行を出す。行は主キーで特定する。判定は `TableView.tsx` の `guarded()`。変更の計算は `lib/rowDraft.ts`
-- テーブルの全件エクスポート・インポート（NDJSON。`transfer.rs`。件数の上限なし。インポートはポリシーの「インポート」で判定）
+- テーブルの全件エクスポート・インポート（NDJSON。`db/mariadb/transfer.rs`。件数の上限なし。インポートはポリシーの「インポート」で判定）
 - DB のダンプ・リストア（ZIP。`schema/<表>.sql`（SHOW CREATE TABLE）と `data/<表>.ndjson`。リストアは無いテーブルだけ作り、データを追加する。ポリシーの「DB リストア」で判定）
 - ツリーの簡易／詳細モード（サイドバーヘッダーの切り替え。表示の好みなので localStorage `okzrdb-tree-mode` に保存、既定は簡易）。簡易はテーブルだけで、DB 行に件数を出す。詳細はテーブルの下にビュー・プロシージャ・関数・トリガー・イベントを並べ、クリックで定義を読み取り専用で表示する。オブジェクトの削除は、詳細モードの ✕ で行う（ポリシーの「オブジェクトの削除」で判定。警告は確認ダイアログ）。作成・変更は未実装（SQL エディタで行う方針）。
 - ユーザーと権限（タイトルバーの人のアイコン）。作成・削除・権限の付与と取り消しは、ポリシー操作「アカウントの変更」（`accountChange`。既定：本番は禁止、検証は警告、開発は許可）で判定する。権限は一覧（`PRIVILEGES`）からだけ選べ、対象は `*.*` ／ `db.*` ／ `db.テーブル` のみ受け付ける。ユーザー名・パスワードは文字列リテラルとしてエスケープする（`literal`）。テストあり

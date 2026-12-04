@@ -14,8 +14,9 @@ use std::path::PathBuf;
 use serde_json::{json, Value};
 use sqlx::MySqlPool;
 
-use crate::db::{self, ConnectionConfig};
-use crate::{objects, transfer, users};
+use crate::db::mariadb::query as db;
+use crate::db::mariadb::{objects, transfer, users};
+use crate::db::{ConnectionConfig, DbKind};
 
 fn target() -> Option<(String, u16)> {
     let v = std::env::var("OKZRDB_TEST_DB").ok()?;
@@ -27,6 +28,7 @@ fn config(password: &str) -> ConnectionConfig {
     ConnectionConfig {
         id: "live".into(),
         name: "live".into(),
+        kind: DbKind::Mariadb,
         environment: "development".into(),
         host: "unused".into(),
         port: 0,
@@ -97,6 +99,20 @@ async fn live_connection() {
     assert!(version.contains("MariaDB"), "{version}");
     let err = db::test_connection(&config("wrong-password"), &host, port).await.unwrap_err();
     assert!(err.contains("Access denied"), "{err}");
+}
+
+/// コマンドと同じ入口（種類で振り分ける crate::db::open と Session）から使える
+#[tokio::test]
+async fn live_session_dispatch() {
+    let Some((host, port)) = target() else { return };
+    let cfg = config(&password());
+    let version = crate::db::test_connection(&cfg, &host, port).await.unwrap();
+    assert!(version.contains("MariaDB"), "{version}");
+    let session = crate::db::open(&cfg, &host, port).await.expect("接続できない");
+    assert!(session.list_databases().await.unwrap().iter().any(|d| d == "information_schema"));
+    let r = session.execute(None, "SELECT 1 + 1").await.unwrap();
+    assert_eq!(r.rows, vec![vec![json!(2)]]);
+    session.close().await;
 }
 
 #[tokio::test]

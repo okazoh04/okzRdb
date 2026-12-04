@@ -1,9 +1,9 @@
-//! ユーザーの一覧と権限の表示。読み取り専用（作成・削除・権限変更は未実装）。
+//! ユーザーの一覧と権限の表示、作成・削除、権限の付与と取り消し。
 
-use serde::Serialize;
 use sqlx::MySqlPool;
 
-use crate::db::quote_ident;
+use super::query::quote_ident;
+use crate::db::UserAccount;
 
 /// 付与できる権限の一覧（これ以外は受け付けない）
 const PRIVILEGES: &[&str] = &[
@@ -23,13 +23,6 @@ const PRIVILEGES: &[&str] = &[
     "EVENT",
     "REFERENCES",
 ];
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct UserAccount {
-    pub user: String,
-    pub host: String,
-}
 
 fn es<E: std::fmt::Display>(e: E) -> String {
     e.to_string()

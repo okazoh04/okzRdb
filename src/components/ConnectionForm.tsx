@@ -7,6 +7,7 @@ import type { ConnectionConfig, EnvironmentTier, SshConfig } from "../types";
 const EMPTY: ConnectionConfig = {
   id: "",
   name: "",
+  kind: "mariadb",
   environment: "development",
   host: "127.0.0.1",
   port: 3306,

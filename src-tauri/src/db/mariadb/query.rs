@@ -1,53 +1,18 @@
-//! MariaDB 接続と値の変換。Tauri コマンドから呼ばれる純粋な DB 層
+//! MariaDB の接続、一覧、SQL の実行、セル値の JSON 化、テーブルの表示と行の書き込み
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use base64::Engine;
 use futures_util::TryStreamExt;
-use serde::{Deserialize, Serialize};
 use sqlx::mysql::{MySqlConnectOptions, MySqlPoolOptions, MySqlSslMode};
 use sqlx::{Column, Either, MySqlConnection, MySqlPool, Row, TypeInfo, ValueRef};
 
-use crate::ssh::SshConfig;
+pub use crate::db::{
+    ConnectionConfig, QueryResult, RowKey, RowRef, TablePage, DISPLAY_LIMIT, MAX_RESULT_BYTES, MAX_ROWS, PAGE_MAX,
+};
 
-/// 画面に返す行数の上限（超えた分は切り捨て、truncated を立てる）
-pub const MAX_ROWS: usize = 5000;
-/// 結果の値の合計サイズの上限（超えたら打ち切る。1 行が巨大な BLOB・TEXT でもメモリを抑える）
-const MAX_RESULT_BYTES: usize = 16 * 1024 * 1024;
-/// テーブル表示で、長い文字列・バイナリをサーバー側で切り詰める文字数・バイト数
-pub const DISPLAY_LIMIT: usize = 1000;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ConnectionConfig {
-    pub id: String,
-    pub name: String,
-    /// "production" | "staging" | "development"（ポリシーはフロント側で判定）
-    pub environment: String,
-    /// DB のホスト。SSH 経由のときは SSH サーバーから見た値
-    pub host: String,
-    pub port: u16,
-    pub username: String,
-    pub password: String,
-    pub database: Option<String>,
-    pub tls: bool,
-    /// None なら直接接続。Some なら SSH トンネル経由
-    #[serde(default)]
-    pub ssh: Option<SshConfig>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct QueryResult {
-    pub columns: Vec<String>,
-    pub rows: Vec<Vec<serde_json::Value>>,
-    /// 変更系クエリの影響行数（行を返す文では None）
-    pub affected_rows: Option<u64>,
-    pub elapsed_ms: u128,
-    pub truncated: bool,
-}
 
 /// 接続先（host, port）は呼び出し側で決める（SSH 経由ならトンネルのローカルポート）
 fn connect_options(cfg: &ConnectionConfig, host: &str, port: u16) -> MySqlConnectOptions {
@@ -289,58 +254,6 @@ pub(crate) fn bytes_as_text(bytes: &[u8]) -> Option<&str> {
     }
     Some(s)
 }
-
-/// 行の特定方法。主キー → NOT NULL の UNIQUE キー → 行の全列のハッシュ、の順に選ぶ
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
-pub enum RowKey {
-    /// 主キー（列は順序どおり）
-    Primary { columns: Vec<String> },
-    /// 主キーがないとき、全列が NOT NULL の UNIQUE キー（列の少ないもの、同数なら名前順）
-    Unique { name: String, columns: Vec<String> },
-    /// どちらもないとき、行の全列の値から作るハッシュ（`row_hash_expr`）。
-    /// 全列が同じ行が複数あれば、そのうち 1 行だけが変わる（どれでも結果は同じ）
-    RowHash,
-}
-
-impl RowKey {
-    fn columns(&self) -> &[String] {
-        match self {
-            RowKey::Primary { columns } | RowKey::Unique { columns, .. } => columns,
-            RowKey::RowHash => &[],
-        }
-    }
-}
-
-/// 画面から送られる、書き込む行の指定。テーブルの RowKey と種類・列が合わなければ拒否する
-#[derive(Debug, Clone, Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
-pub enum RowRef {
-    /// キー（主キーか UNIQUE キー）の列と値
-    Key { values: BTreeMap<String, Option<String>> },
-    /// fetch_table_page が返した行のハッシュ
-    Hash { hash: String },
-}
-
-/// テーブルの 1 ページ分。total は全件数（ページ送りの上限計算に使う）
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TablePage {
-    pub columns: Vec<String>,
-    pub rows: Vec<Vec<serde_json::Value>>,
-    pub total: u64,
-    pub offset: u64,
-    pub limit: u64,
-    /// 行の特定方法（更新・削除で使う）
-    pub row_key: RowKey,
-    /// row_key が RowHash のときだけ、各行のハッシュ（rows と同じ順）
-    pub row_hashes: Option<Vec<String>>,
-    /// バイナリ列（BLOB・BINARY・BIT 系）の列名。表示は base64 で、表の中では編集できない
-    pub binary_columns: Vec<String>,
-}
-
-/// 1 ページの最大行数（画面から要求される値の上限）
-pub const PAGE_MAX: u64 = 1000;
 
 /// 列の型と行の特定方法
 struct TableMeta {

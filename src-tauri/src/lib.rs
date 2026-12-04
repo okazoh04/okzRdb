@@ -4,13 +4,10 @@ mod db;
 mod errcode;
 #[cfg(test)]
 mod live_tests;
-mod objects;
 mod policy;
 mod ssh;
 mod state;
 mod storage;
-mod transfer;
-mod users;
 
 use commands::*;
 use state::AppState;

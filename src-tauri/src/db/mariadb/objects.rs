@@ -2,38 +2,10 @@
 
 use std::collections::BTreeMap;
 
-use serde::Serialize;
 use sqlx::{MySqlPool, Row};
 
-use crate::db::quote_ident;
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Routine {
-    pub name: String,
-    /// "PROCEDURE" または "FUNCTION"
-    pub kind: String,
-}
-
-/// 1 つのデータベースのオブジェクト一覧
-#[derive(Debug, Clone, Default, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ObjectList {
-    pub views: Vec<String>,
-    pub routines: Vec<Routine>,
-    pub triggers: Vec<String>,
-    pub events: Vec<String>,
-}
-
-/// DB ごとの件数（簡易モードの表示に使う）
-#[derive(Debug, Clone, Default, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ObjectCounts {
-    pub views: u64,
-    pub routines: u64,
-    pub triggers: u64,
-    pub events: u64,
-}
+use super::query::quote_ident;
+use crate::db::{ObjectCounts, ObjectList, Routine};
 
 fn es<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
