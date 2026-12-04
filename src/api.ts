@@ -2,7 +2,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { t } from "./i18n";
-import type { ConnectionConfig, ObjectCounts, ObjectList, QueryResult, TablePage, TransferResult, UserAccount } from "./types";
+import type { ConnectionConfig, ObjectCounts, ObjectList, QueryResult, TablePage, TransferResult, UserAccount, RowRef } from "./types";
 import type { PolicyMatrix } from "./policy";
 
 export const api = {
@@ -24,11 +24,11 @@ export const api = {
     connectionId: string,
     database: string,
     table: string,
-    key: Record<string, string | null>,
+    row: RowRef,
     values: Record<string, string | null>,
-  ) => invoke<number>("update_row", { connectionId, database, table, key, values }),
-  deleteRow: (connectionId: string, database: string, table: string, key: Record<string, string | null>) =>
-    invoke<number>("delete_row", { connectionId, database, table, key }),
+  ) => invoke<number>("update_row", { connectionId, database, table, row, values }),
+  deleteRow: (connectionId: string, database: string, table: string, row: RowRef) =>
+    invoke<number>("delete_row", { connectionId, database, table, row }),
   exportTable: (connectionId: string, database: string, table: string, path: string) =>
     invoke<TransferResult>("export_table", { connectionId, database, table, path }),
   importTable: (connectionId: string, database: string, table: string, path: string) =>

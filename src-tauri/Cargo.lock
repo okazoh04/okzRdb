@@ -2870,7 +2870,7 @@ dependencies = [
 
 [[package]]
 name = "okzrdb"
-version = "0.15.3"
+version = "0.16.0"
 dependencies = [
  "aes-gcm",
  "async-trait",

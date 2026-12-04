@@ -148,7 +148,10 @@ React UI
 
 **ポリシーの強制（v0.9.0 で決定）**: 正は Rust 側の `policy.json`（`policy.rs`）。判定はバックエンドで行い、**「禁止」は必ず止める**。環境は接続 ID からバックエンドが引く（フロントの値は使わない）。対象は `insert_row` / `update_row` / `delete_row` / `import_table` / `restore_database` / `drop_object`、ユーザーの作成・削除・権限の付与と取り消し（`accountChange`）と、`execute_query` の SQL（`sql_operation` で文の種類を判定）。「警告」は確認ダイアログ（フロント）で扱う。フロントの `policy.ts` は表示と事前確認のための写しで、`loadPolicy()` で起動時に読み、設定画面の保存で `set_policy` に送る。
 
-**行の書き込みの約束**: 主キーで行を特定する。主キーのないテーブルは編集・削除できない（追加は可能）。値は文字列でバインドし、数値列への代入は MariaDB の暗黙変換に任せる。
+**行の書き込みの約束**: 値は文字列でバインドし、数値列への代入は MariaDB の暗黙変換に任せる。
+- **行の特定（`db.rs` の `RowKey`、v0.16.0）**: 主キー → 全列が NOT NULL の UNIQUE キー（列の少ないもの、同数なら名前順）→ 行の全列のハッシュ、の順にバックエンドが選ぶ。画面は `RowRef`（キーの値か、行のハッシュ）で行を指し、バックエンドはテーブルのキーと種類・列が合わなければ `rowKeyMismatch` で拒否する（一意でない列の組で指すと複数行が変わるため）。キーの列は表の中で編集できない。
+- **行のハッシュ（試行中）**: `MD5(CONCAT_WS(',', IFNULL(HEX(CAST(列 AS BINARY)), '-'), …))`。格納されたバイト列から作るので、長い値の切り詰め・BLOB・浮動小数の誤差に左右されない。`fetch_table_page` が各行のハッシュを `rowHashes` で返し、更新・削除は `WHERE ハッシュ = ? LIMIT 1`。全列が同じ行が複数あれば 1 行だけが変わる（どれでも結果は同じ）。表示後にほかで変わった行は一致せず `rowNotFound` になる。欠点：毎回テーブル全体を読むので、巨大なテーブルでは遅い。
+- 更新・削除で 0 行なら `rowNotFound`（接続は FOUND_ROWS 付きなので、値が変わらなくても一致すれば 1 行）。
 - **バイナリ列（BLOB・BINARY・BIT 系。`SHOW COLUMNS` の型で判定）は表の中では書き込めない**（v0.15.3）。表示は base64 なので、そのまま書くと壊れるため。画面は入力欄を止め（`TablePage.binaryColumns`）、バックエンドも `binaryNotEditable` で止める。編集は SQL で行う。
 - バイナリの主キー（UUID の `BINARY(16)` など）は base64 で表示し、更新・削除の条件では `FROM_BASE64(?)` で戻して比べる。列の型はバックエンドが自分で調べる。
 
@@ -189,7 +192,7 @@ Linux デスクトップ（Tauri）の共通ルールに従う。`~/.claude/CLAU
 
 ### バージョニング
 
-`major.minor.patch`。不具合修正・内部整理は patch、小規模な機能追加は minor、大規模な改訂は major。`package.json`・`src-tauri/Cargo.toml`・`src-tauri/tauri.conf.json` の 3 か所を揃えて上げる。現在は `0.15.3`（バイナリ列を表の中の編集から外した）。
+`major.minor.patch`。不具合修正・内部整理は patch、小規模な機能追加は minor、大規模な改訂は major。`package.json`・`src-tauri/Cargo.toml`・`src-tauri/tauri.conf.json` の 3 か所を揃えて上げる。現在は `0.16.0`（主キーのないテーブルの行も、UNIQUE キーか行のハッシュで編集・削除できるようにした）。
 
 ### Git
 

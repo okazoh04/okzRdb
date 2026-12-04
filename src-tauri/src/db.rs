@@ -290,6 +290,38 @@ pub(crate) fn bytes_as_text(bytes: &[u8]) -> Option<&str> {
     Some(s)
 }
 
+/// 行の特定方法。主キー → NOT NULL の UNIQUE キー → 行の全列のハッシュ、の順に選ぶ
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum RowKey {
+    /// 主キー（列は順序どおり）
+    Primary { columns: Vec<String> },
+    /// 主キーがないとき、全列が NOT NULL の UNIQUE キー（列の少ないもの、同数なら名前順）
+    Unique { name: String, columns: Vec<String> },
+    /// どちらもないとき、行の全列の値から作るハッシュ（`row_hash_expr`）。
+    /// 全列が同じ行が複数あれば、そのうち 1 行だけが変わる（どれでも結果は同じ）
+    RowHash,
+}
+
+impl RowKey {
+    fn columns(&self) -> &[String] {
+        match self {
+            RowKey::Primary { columns } | RowKey::Unique { columns, .. } => columns,
+            RowKey::RowHash => &[],
+        }
+    }
+}
+
+/// 画面から送られる、書き込む行の指定。テーブルの RowKey と種類・列が合わなければ拒否する
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum RowRef {
+    /// キー（主キーか UNIQUE キー）の列と値
+    Key { values: BTreeMap<String, Option<String>> },
+    /// fetch_table_page が返した行のハッシュ
+    Hash { hash: String },
+}
+
 /// テーブルの 1 ページ分。total は全件数（ページ送りの上限計算に使う）
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -299,14 +331,94 @@ pub struct TablePage {
     pub total: u64,
     pub offset: u64,
     pub limit: u64,
-    /// 主キーの列名（順序どおり）。空なら編集・削除できない
-    pub primary_key: Vec<String>,
+    /// 行の特定方法（更新・削除で使う）
+    pub row_key: RowKey,
+    /// row_key が RowHash のときだけ、各行のハッシュ（rows と同じ順）
+    pub row_hashes: Option<Vec<String>>,
     /// バイナリ列（BLOB・BINARY・BIT 系）の列名。表示は base64 で、表の中では編集できない
     pub binary_columns: Vec<String>,
 }
 
 /// 1 ページの最大行数（画面から要求される値の上限）
 pub const PAGE_MAX: u64 = 1000;
+
+/// 列の型と行の特定方法
+struct TableMeta {
+    /// 列名と型（SHOW COLUMNS の Field と Type）
+    defs: Vec<(String, String)>,
+    row_key: RowKey,
+}
+
+impl TableMeta {
+    fn binary_columns(&self) -> Vec<String> {
+        self.defs
+            .iter()
+            .filter(|(_, ty)| is_binary_type(ty))
+            .map(|(n, _)| n.clone())
+            .collect()
+    }
+}
+
+async fn table_meta(conn: &mut MySqlConnection, database: &str, table: &str) -> Result<TableMeta, String> {
+    let defs: Vec<(String, String)> = sqlx::query(&format!("SHOW COLUMNS FROM {}", target_of(database, table)))
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(|e| e.to_string())?
+        .iter()
+        .map(|r| (r.get::<String, _>(0), r.get::<String, _>(1)))
+        .collect();
+    let row_key = row_key(conn, database, table).await?;
+    Ok(TableMeta { defs, row_key })
+}
+
+/// 行の特定方法を決める（information_schema の一意なインデックスを見る）
+async fn row_key(conn: &mut MySqlConnection, database: &str, table: &str) -> Result<RowKey, String> {
+    let rows: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT CAST(s.INDEX_NAME AS CHAR), CAST(s.COLUMN_NAME AS CHAR), CAST(c.IS_NULLABLE AS CHAR) \
+         FROM information_schema.STATISTICS s \
+         JOIN information_schema.COLUMNS c \
+           ON c.TABLE_SCHEMA = s.TABLE_SCHEMA AND c.TABLE_NAME = s.TABLE_NAME AND c.COLUMN_NAME = s.COLUMN_NAME \
+         WHERE s.TABLE_SCHEMA = ? AND s.TABLE_NAME = ? AND s.NON_UNIQUE = 0 \
+         ORDER BY s.INDEX_NAME, s.SEQ_IN_INDEX",
+    )
+    .bind(database)
+    .bind(table)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(choose_row_key(&rows))
+}
+
+/// (インデックス名, 列名, IS_NULLABLE) の並び（インデックス名・列の順）から、行の特定方法を選ぶ
+fn choose_row_key(rows: &[(String, String, String)]) -> RowKey {
+    let mut indexes: BTreeMap<&str, (Vec<String>, bool)> = BTreeMap::new();
+    for (index, column, nullable) in rows {
+        let e = indexes.entry(index.as_str()).or_insert_with(|| (Vec::new(), true));
+        e.0.push(column.clone());
+        // NULL を入れられる列を含む UNIQUE キーは、NULL の行を区別できない
+        e.1 &= nullable == "NO";
+    }
+    if let Some((columns, _)) = indexes.remove("PRIMARY") {
+        return RowKey::Primary { columns };
+    }
+    indexes
+        .into_iter()
+        .filter(|(_, (_, not_null))| *not_null)
+        .min_by(|a, b| a.1 .0.len().cmp(&b.1 .0.len()).then(a.0.cmp(b.0)))
+        .map(|(name, (columns, _))| RowKey::Unique { name: name.to_string(), columns })
+        .unwrap_or(RowKey::RowHash)
+}
+
+/// 行の全列の値から作るハッシュの式。値は格納されたバイト列（CAST AS BINARY）の 16 進で並べ、
+/// NULL は '-' にする（16 進には現れないので、NULL と値を取り違えない）
+fn row_hash_expr(defs: &[(String, String)]) -> String {
+    let parts = defs
+        .iter()
+        .map(|(n, _)| format!("IFNULL(HEX(CAST({} AS BINARY)), '-')", quote_ident(n)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("MD5(CONCAT_WS(',', {parts}))")
+}
 
 /// テーブルの一部を取得する。列名は SHOW COLUMNS で取るため、0 件でも見出しが出る
 pub async fn fetch_table_page(
@@ -317,31 +429,25 @@ pub async fn fetch_table_page(
     limit: u64,
 ) -> Result<TablePage, String> {
     let limit = limit.clamp(1, PAGE_MAX);
-    let target = format!("{}.{}", quote_ident(database), quote_ident(table));
+    let target = target_of(database, table);
     let mut conn = pool.acquire().await.map_err(|e| e.to_string())?;
 
-    let defs = column_types(&mut conn, database, table).await?;
-    let columns: Vec<String> = defs.iter().map(|(n, _)| n.clone()).collect();
+    let meta = table_meta(&mut conn, database, table).await?;
+    let columns: Vec<String> = meta.defs.iter().map(|(n, _)| n.clone()).collect();
 
     let total: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {target}"))
         .fetch_one(&mut *conn)
         .await
         .map_err(|e| e.to_string())?;
 
-    let primary_key = primary_key(&mut conn, database, table).await?;
-
-    let binary_columns: Vec<String> = defs
-        .iter()
-        .filter(|(_, ty)| is_binary_type(ty))
-        .map(|(n, _)| n.clone())
-        .collect();
-
-    // 長い文字列・バイナリは先頭だけをサーバー側で返す（表示用）。主キーの列は切り詰めない（行を指せなくなるため）。
-    // バイナリの主キーは base64 で返し、更新・削除の条件では FROM_BASE64 で戻す（key_condition）
-    let select_list = defs
+    // 長い文字列・バイナリは先頭だけをサーバー側で返す（表示用）。キーの列は切り詰めない（行を指せなくなるため）。
+    // バイナリのキーは base64 で返し、更新・削除の条件では FROM_BASE64 で戻す（where_clause）
+    let key_columns = meta.row_key.columns();
+    let mut select = meta
+        .defs
         .iter()
         .map(|(name, ty)| {
-            if primary_key.contains(name) {
+            if key_columns.contains(name) {
                 if is_binary_type(ty) {
                     let c = quote_ident(name);
                     format!("TO_BASE64({c}) AS {c}")
@@ -352,53 +458,38 @@ pub async fn fetch_table_page(
                 display_expr(name, ty)
             }
         })
-        .collect::<Vec<_>>()
-        .join(", ");
+        .collect::<Vec<_>>();
+    let with_hash = meta.row_key == RowKey::RowHash;
+    if with_hash {
+        select.push(row_hash_expr(&meta.defs));
+    }
     // limit・offset は u64 の数値なので文字列に埋め込んでも安全
-    let sql = format!("SELECT {select_list} FROM {target} LIMIT {limit} OFFSET {offset}");
-    let result = run_on(&mut conn, &sql).await?;
+    let sql = format!("SELECT {} FROM {target} LIMIT {limit} OFFSET {offset}", select.join(", "));
+    let mut rows = run_on(&mut conn, &sql).await?.rows;
+
+    // ハッシュは最後の列に付けて読み、行から外す
+    let row_hashes = with_hash.then(|| {
+        rows.iter_mut()
+            .map(|r| r.pop().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default())
+            .collect()
+    });
 
     Ok(TablePage {
         columns,
-        rows: result.rows,
+        rows,
         total: total.max(0) as u64,
         offset,
         limit,
-        primary_key,
-        binary_columns,
+        binary_columns: meta.binary_columns(),
+        row_key: meta.row_key,
+        row_hashes,
     })
-}
-
-/// 列名と型（SHOW COLUMNS の Field と Type）
-async fn column_types(
-    conn: &mut MySqlConnection,
-    database: &str,
-    table: &str,
-) -> Result<Vec<(String, String)>, String> {
-    Ok(sqlx::query(&format!("SHOW COLUMNS FROM {}", target_of(database, table)))
-        .fetch_all(&mut *conn)
-        .await
-        .map_err(|e| e.to_string())?
-        .iter()
-        .map(|r| (r.get::<String, _>(0), r.get::<String, _>(1)))
-        .collect())
 }
 
 /// SHOW COLUMNS の型がバイナリか（BLOB・BINARY・VARBINARY・BIT）
 fn is_binary_type(ty: &str) -> bool {
     let t = ty.to_ascii_lowercase();
     t.contains("blob") || t.contains("binary") || t.starts_with("bit")
-}
-
-/// テーブルのバイナリ列の名前。書き込みの前に、値を文字列で入れてはいけない列を調べる
-async fn binary_columns_of(pool: &MySqlPool, database: &str, table: &str) -> Result<Vec<String>, String> {
-    let mut conn = pool.acquire().await.map_err(|e| e.to_string())?;
-    Ok(column_types(&mut conn, database, table)
-        .await?
-        .into_iter()
-        .filter(|(_, ty)| is_binary_type(ty))
-        .map(|(n, _)| n)
-        .collect())
 }
 
 /// バイナリ列には、表示の base64 を文字列のまま書くと壊れるので、書き込ませない
@@ -409,22 +500,9 @@ fn reject_binary(values: &BTreeMap<String, Option<String>>, binary: &[String]) -
     }
 }
 
-/// 主キーの列名を順序どおりに返す（information_schema を参照）
-async fn primary_key(
-    conn: &mut MySqlConnection,
-    database: &str,
-    table: &str,
-) -> Result<Vec<String>, String> {
-    sqlx::query_scalar::<_, String>(
-        "SELECT CAST(COLUMN_NAME AS CHAR) FROM information_schema.KEY_COLUMN_USAGE \
-         WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND CONSTRAINT_NAME = 'PRIMARY' \
-         ORDER BY ORDINAL_POSITION",
-    )
-    .bind(database)
-    .bind(table)
-    .fetch_all(&mut *conn)
-    .await
-    .map_err(|e| e.to_string())
+async fn meta_of(pool: &MySqlPool, database: &str, table: &str) -> Result<TableMeta, String> {
+    let mut conn = pool.acquire().await.map_err(|e| e.to_string())?;
+    table_meta(&mut conn, database, table).await
 }
 
 fn target_of(database: &str, table: &str) -> String {
@@ -442,7 +520,7 @@ pub async fn insert_row(
     if values.is_empty() {
         return Err(crate::errcode::coded("valuesRequired", &[]));
     }
-    reject_binary(values, &binary_columns_of(pool, database, table).await?)?;
+    reject_binary(values, &meta_of(pool, database, table).await?.binary_columns())?;
     let cols = values.keys().map(|c| quote_ident(c)).collect::<Vec<_>>().join(", ");
     let marks = vec!["?"; values.len()].join(", ");
     let sql = format!("INSERT INTO {} ({cols}) VALUES ({marks})", target_of(database, table));
@@ -454,29 +532,26 @@ pub async fn insert_row(
     Ok(r.rows_affected())
 }
 
-/// 主キーで行を特定して更新する。key は主キーの列と値
+/// 行を特定して更新する。行の指定はテーブルの RowKey に合っていなければ拒否する
 pub async fn update_row(
     pool: &MySqlPool,
     database: &str,
     table: &str,
-    key: &BTreeMap<String, Option<String>>,
+    row: &RowRef,
     values: &BTreeMap<String, Option<String>>,
 ) -> Result<u64, String> {
-    if key.is_empty() {
-        return Err(crate::errcode::coded("pkRequired", &[]));
-    }
+    let meta = meta_of(pool, database, table).await?;
+    let (wh, key_vals, limit) = row_condition(&meta, row)?;
     if values.is_empty() {
         return Ok(0);
     }
-    let binary = binary_columns_of(pool, database, table).await?;
-    reject_binary(values, &binary)?;
+    reject_binary(values, &meta.binary_columns())?;
     let set = values
         .keys()
         .map(|c| format!("{} = ?", quote_ident(c)))
         .collect::<Vec<_>>()
         .join(", ");
-    let (wh, key_vals) = where_clause(key, &binary);
-    let sql = format!("UPDATE {} SET {set} WHERE {wh}", target_of(database, table));
+    let sql = format!("UPDATE {} SET {set} WHERE {wh}{limit}", target_of(database, table));
     let mut q = sqlx::query(&sql);
     for v in values.values() {
         q = q.bind(v.clone());
@@ -488,19 +563,11 @@ pub async fn update_row(
     Ok(r.rows_affected())
 }
 
-/// 主キーで行を特定して削除する。1 行以外に一致したら、影響行数に関わらず呼び出し側で判断する
-pub async fn delete_row(
-    pool: &MySqlPool,
-    database: &str,
-    table: &str,
-    key: &BTreeMap<String, Option<String>>,
-) -> Result<u64, String> {
-    if key.is_empty() {
-        return Err(crate::errcode::coded("pkRequired", &[]));
-    }
-    let binary = binary_columns_of(pool, database, table).await?;
-    let (wh, key_vals) = where_clause(key, &binary);
-    let sql = format!("DELETE FROM {} WHERE {wh}", target_of(database, table));
+/// 行を特定して削除する
+pub async fn delete_row(pool: &MySqlPool, database: &str, table: &str, row: &RowRef) -> Result<u64, String> {
+    let meta = meta_of(pool, database, table).await?;
+    let (wh, key_vals, limit) = row_condition(&meta, row)?;
+    let sql = format!("DELETE FROM {} WHERE {wh}{limit}", target_of(database, table));
     let mut q = sqlx::query(&sql);
     for v in key_vals {
         q = q.bind(v);
@@ -509,7 +576,27 @@ pub async fn delete_row(
     Ok(r.rows_affected())
 }
 
-/// 主キーで行を指す条件。バイナリの主キーは画面に base64 で出しているので、FROM_BASE64 で戻して比べる
+/// 行を指す条件（WHERE の中身、バインドする値、LIMIT の句）。
+/// キーで指すときは、送られた列がテーブルのキーの列とちょうど同じでなければ拒否する
+/// （一意でない列の組で指すと、複数の行が変わるため）
+fn row_condition(meta: &TableMeta, row: &RowRef) -> Result<(String, Vec<Option<String>>, &'static str), String> {
+    match (&meta.row_key, row) {
+        (RowKey::Primary { columns } | RowKey::Unique { columns, .. }, RowRef::Key { values }) => {
+            let same = values.len() == columns.len() && columns.iter().all(|c| values.contains_key(c));
+            if !same {
+                return Err(crate::errcode::coded("rowKeyMismatch", &[]));
+            }
+            let (wh, vals) = where_clause(values, &meta.binary_columns());
+            Ok((wh, vals, ""))
+        }
+        (RowKey::RowHash, RowRef::Hash { hash }) => {
+            Ok((format!("{} = ?", row_hash_expr(&meta.defs)), vec![Some(hash.clone())], " LIMIT 1"))
+        }
+        _ => Err(crate::errcode::coded("rowKeyMismatch", &[])),
+    }
+}
+
+/// キーで行を指す条件。バイナリのキーは画面に base64 で出しているので、FROM_BASE64 で戻して比べる
 fn where_clause(key: &BTreeMap<String, Option<String>>, binary: &[String]) -> (String, Vec<Option<String>>) {
     let wh = key
         .keys()
@@ -537,4 +624,32 @@ fn display_expr(name: &str, ty: &str) -> String {
         return c;
     };
     format!("{body} AS {c}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn idx(rows: &[(&str, &str, &str)]) -> Vec<(String, String, String)> {
+        rows.iter().map(|(a, b, c)| (a.to_string(), b.to_string(), c.to_string())).collect()
+    }
+
+    #[test]
+    fn row_key_prefers_primary_then_not_null_unique() {
+        let cols = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        // 主キーがあれば主キー
+        let k = choose_row_key(&idx(&[("PRIMARY", "id", "NO"), ("u", "code", "NO")]));
+        assert_eq!(k, RowKey::Primary { columns: cols(&["id"]) });
+        // NULL を入れられる列を含む UNIQUE は使わず、列の少ない NOT NULL の UNIQUE を選ぶ
+        let k = choose_row_key(&idx(&[
+            ("a_nullable", "x", "YES"),
+            ("b_two", "p", "NO"),
+            ("b_two", "q", "NO"),
+            ("c_one", "r", "NO"),
+        ]));
+        assert_eq!(k, RowKey::Unique { name: "c_one".into(), columns: cols(&["r"]) });
+        // どれもなければ行のハッシュ
+        assert_eq!(choose_row_key(&idx(&[("u", "x", "YES")])), RowKey::RowHash);
+        assert_eq!(choose_row_key(&[]), RowKey::RowHash);
+    }
 }

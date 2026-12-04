@@ -4,7 +4,8 @@ import { api, errorText } from "../api";
 import { envLabel, opLabel, policyLevel } from "../policy";
 import { useI18n } from "../i18n";
 import type { OperationKey } from "../policy";
-import type { EnvironmentTier, TablePage } from "../types";
+import type { EnvironmentTier, RowRef, TablePage } from "../types";
+import { keyColumns } from "../types";
 import { collectChanges, initFields, isTruncated } from "../lib/rowDraft";
 import type { CellValue, Field } from "../lib/rowDraft";
 import ConfirmDialog from "./ConfirmDialog";
@@ -69,7 +70,7 @@ export default function TableView({ connectionId, environment, database, table }
   const total = page?.total ?? 0;
   const shownFrom = total === 0 ? 0 : offset + 1;
   const shownTo = page ? Math.min(offset + page.rows.length, total) : 0;
-  const hasKey = !!page && page.primaryKey.length > 0;
+  const keyCols = page ? keyColumns(page.rowKey) : [];
 
   // ポリシーを確認する。禁止なら理由を出して false を返す
   function allowed(op: OperationKey): boolean {
@@ -103,15 +104,18 @@ export default function TableView({ connectionId, environment, database, table }
     }
   }
 
-  // 主キーの値で行を指す。主キーの列は、ページの列名から探す
-  function keyOf(row: CellValue[]): Record<string, string | null> {
-    const key: Record<string, string | null> = {};
-    for (const col of page?.primaryKey ?? []) {
+  // 行を指す。キー（主キーか UNIQUE キー）があればその値、なければ行のハッシュ
+  function rowRefOf(rowIndex: number, row: CellValue[]): RowRef {
+    if (page?.rowKey.kind === "rowHash") {
+      return { kind: "hash", hash: page.rowHashes?.[rowIndex] ?? "" };
+    }
+    const values: Record<string, string | null> = {};
+    for (const col of keyCols) {
       const idx = page?.columns.indexOf(col) ?? -1;
       const v = idx >= 0 ? row[idx] : null;
-      key[col] = v === null ? null : String(v);
+      values[col] = v === null ? null : String(v);
     }
-    return key;
+    return { kind: "key", values };
   }
 
   function startInsert() {
@@ -137,7 +141,7 @@ export default function TableView({ connectionId, environment, database, table }
     if (!editing || !page) return;
     const cols = page.columns;
     if (editing.kind === "insert") {
-      const values = collectChanges("insert", cols, page.primaryKey, page.binaryColumns, editing.fields, null);
+      const values = collectChanges("insert", cols, keyCols, page.binaryColumns, editing.fields, null);
       if (Object.keys(values).length === 0) {
         setNotice({ ok: false, text: t.errors.noInputColumns });
         return;
@@ -147,26 +151,29 @@ export default function TableView({ connectionId, environment, database, table }
       );
       return;
     }
-    const values = collectChanges("update", cols, page.primaryKey, page.binaryColumns, editing.fields, editing.row);
+    const values = collectChanges("update", cols, keyCols, page.binaryColumns, editing.fields, editing.row);
     if (Object.keys(values).length === 0) {
       setEditing(null);
       return;
     }
-    const key = keyOf(editing.row);
+    const ref = rowRefOf(editing.rowIndex, editing.row);
     guarded("updateRow", tpl(t.table.updateConfirm, { db: database, table }), () =>
-      write(t.table.updateDone, () => api.updateRow(connectionId, database, table, key, values)),
+      write(t.table.updateDone, () => api.updateRow(connectionId, database, table, ref, values)),
     );
   }
 
-  function askDelete(row: CellValue[]) {
-    const key = keyOf(row);
-    const keyText = Object.entries(key)
-      .map(([k, v]) => `${k} = ${v ?? "NULL"}`)
-      .join(", ");
+  function askDelete(rowIndex: number, row: CellValue[]) {
+    const ref = rowRefOf(rowIndex, row);
+    const keyText =
+      ref.kind === "hash"
+        ? t.table.rowByValues
+        : Object.entries(ref.values)
+            .map(([k, v]) => `${k} = ${v ?? "NULL"}`)
+            .join(", ");
     guarded(
       "deleteRow",
       tpl(t.table.deleteConfirm, { db: database, table, key: keyText }),
-      () => write(t.table.deleteDone, () => api.deleteRow(connectionId, database, table, key)),
+      () => write(t.table.deleteDone, () => api.deleteRow(connectionId, database, table, ref)),
       true,
     );
   }
@@ -216,7 +223,7 @@ export default function TableView({ connectionId, environment, database, table }
     );
   }
 
-  // 表の中の入力欄（1 セル分）。主キーと切り詰めた値は、既存の行では編集できない。
+  // 表の中の入力欄（1 セル分）。キーの列と切り詰めた値は、既存の行では編集できない。
   // バイナリ列は追加でも編集でも触れない（表示の base64 を文字列のまま書くと壊れるため。SQL で編集する）
   function cellEditor(i: number, col: string) {
     if (!editing || !page) return null;
@@ -224,7 +231,7 @@ export default function TableView({ connectionId, environment, database, table }
     const isUpdate = editing.kind === "update";
     const original = isUpdate ? editing.row[i] : null;
     const binary = page.binaryColumns.includes(col);
-    const locked = binary || (isUpdate && (page.primaryKey.includes(col) || isTruncated(original)));
+    const locked = binary || (isUpdate && (keyCols.includes(col) || isTruncated(original)));
     const lockedTitle = binary
       ? t.table.lockedBinary
       : isTruncated(original)
@@ -309,9 +316,10 @@ export default function TableView({ connectionId, environment, database, table }
 
       {error && <div className="tv-error">{error}</div>}
       {notice && <div className={notice.ok ? "tv-ok" : "tv-error"}>{notice.text}</div>}
-      {page && !hasKey && (
-        <div className="tv-hint">{t.table.noKeyHint}</div>
+      {page?.rowKey.kind === "unique" && (
+        <div className="tv-hint">{tpl(t.table.uniqueKeyHint, { name: page.rowKey.name })}</div>
       )}
+      {page?.rowKey.kind === "rowHash" && <div className="tv-hint">{t.table.rowHashHint}</div>}
 
       {page && (
         <div className="grid-wrap">
@@ -321,7 +329,7 @@ export default function TableView({ connectionId, environment, database, table }
                 <th className="act-col" />
                 {page.columns.map((c) => (
                   <th key={c}>
-                    {page.primaryKey.includes(c) ? "🔑 " : ""}
+                    {keyCols.includes(c) ? "🔑 " : ""}
                     {c}
                   </th>
                 ))}
@@ -359,17 +367,17 @@ export default function TableView({ connectionId, environment, database, table }
                     <td className="act-col">
                       <button
                         className="row-btn"
-                        title={hasKey ? t.table.editRowTitle : t.table.noKeyEditTitle}
-                        disabled={!hasKey || editing !== null}
+                        title={t.table.editRowTitle}
+                        disabled={editing !== null}
                         onClick={() => startUpdate(i, row)}
                       >
                         ✎
                       </button>
                       <button
                         className="row-btn danger"
-                        title={hasKey ? t.table.deleteRowTitle : t.table.noKeyDeleteTitle}
-                        disabled={!hasKey || editing !== null}
-                        onClick={() => askDelete(row)}
+                        title={t.table.deleteRowTitle}
+                        disabled={editing !== null}
+                        onClick={() => askDelete(i, row)}
                       >
                         🗑
                       </button>

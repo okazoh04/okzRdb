@@ -69,6 +69,10 @@ fn map(pairs: &[(&str, Option<&str>)]) -> BTreeMap<String, Option<String>> {
         .collect()
 }
 
+fn by_key(pairs: &[(&str, Option<&str>)]) -> db::RowRef {
+    db::RowRef::Key { values: map(pairs) }
+}
+
 /// 型の確認用テーブル
 const TYPES_TABLE: &str = "CREATE TABLE types (
     id INT PRIMARY KEY,
@@ -188,7 +192,8 @@ async fn live_table_page_and_rows() {
     // 0 件でも列名が出る。主キーは順序どおり
     let p = db::fetch_table_page(&pool, &d, "t", 0, 50).await.unwrap();
     assert_eq!(p.columns, vec!["a", "b", "body", "bin", "n"]);
-    assert_eq!(p.primary_key, vec!["b", "a"]);
+    assert_eq!(p.row_key, db::RowKey::Primary { columns: vec!["b".into(), "a".into()] });
+    assert_eq!(p.row_hashes, None);
     assert_eq!(p.total, 0);
     assert!(p.rows.is_empty());
 
@@ -222,7 +227,7 @@ async fn live_table_page_and_rows() {
     assert_eq!(p.rows[0][4], Value::Null);
 
     // 更新・削除は主キーで特定する
-    let key = map(&[("a", Some("5")), ("b", Some("k"))]);
+    let key = by_key(&[("a", Some("5")), ("b", Some("k"))]);
     let n = db::update_row(&pool, &d, "t", &key, &map(&[("n", Some("42")), ("body", Some("x"))]))
         .await
         .unwrap();
@@ -231,7 +236,7 @@ async fn live_table_page_and_rows() {
     assert_eq!(r.rows[0], vec![json!(42), json!("x")]);
 
     // 一致しなければ 0 行
-    let none = map(&[("a", Some("999")), ("b", Some("k"))]);
+    let none = by_key(&[("a", Some("999")), ("b", Some("k"))]);
     assert_eq!(db::delete_row(&pool, &d, "t", &none).await.unwrap(), 0);
     assert_eq!(db::delete_row(&pool, &d, "t", &key).await.unwrap(), 1);
     assert_eq!(db::fetch_table_page(&pool, &d, "t", 0, 1).await.unwrap().total, 119);
@@ -424,7 +429,7 @@ async fn live_binary_collation_text() {
     assert_eq!(db::fetch_table_page(&pool, &d, "p", 0, 10).await.unwrap().rows[0], page);
 
     // 表の中の編集：表示した文字列を書き戻しても変わらない
-    let key = map(&[("id", Some("1"))]);
+    let key = by_key(&[("id", Some("1"))]);
     db::update_row(&pool, &d, "p", &key, &map(&[("vb", Some("Ab")), ("js", Some("[1]"))]))
         .await
         .unwrap();
@@ -557,7 +562,7 @@ async fn live_binary_columns_in_table() {
     assert!(ids.contains(&json!("QQAAAAAAAAAAAAAAAAAAAA==")), "{ids:?}");
 
     // 主キーが base64 でも行を指せる
-    let key = map(&[("id", Some("ABEiM0RVZneImaq7zN3u/w=="))]);
+    let key = by_key(&[("id", Some("ABEiM0RVZneImaq7zN3u/w=="))]);
     assert_eq!(db::update_row(&pool, &d, "u", &key, &map(&[("note", Some("z"))])).await.unwrap(), 1);
     let r = run(&pool, Some(&d), "SELECT note FROM u WHERE id = UNHEX('00112233445566778899AABBCCDDEEFF')").await;
     assert_eq!(r.rows[0][0], json!("z"));
@@ -568,7 +573,58 @@ async fn live_binary_columns_in_table() {
     let err = db::insert_row(&pool, &d, "u", &map(&[("id", Some("x")), ("note", Some("c"))])).await.unwrap_err();
     assert!(err.contains("binaryNotEditable"), "{err}");
 
-    let key2 = map(&[("id", Some("QQAAAAAAAAAAAAAAAAAAAA=="))]);
+    let key2 = by_key(&[("id", Some("QQAAAAAAAAAAAAAAAAAAAA=="))]);
     assert_eq!(db::delete_row(&pool, &d, "u", &key2).await.unwrap(), 1);
     assert_eq!(db::fetch_table_page(&pool, &d, "u", 0, 10).await.unwrap().total, 1);
+}
+
+/// 主キーがないとき：NOT NULL の UNIQUE キー、それもなければ行のハッシュで行を指す
+#[tokio::test]
+async fn live_row_key_without_primary() {
+    let Some((pool, d)) = setup("rowkey").await else { return };
+
+    // NULL を入れられる UNIQUE（maybe）は使わず、NOT NULL の UNIQUE（code）を使う
+    run(&pool, Some(&d), "CREATE TABLE u (code VARCHAR(10) NOT NULL, maybe INT, v INT, UNIQUE KEY uk_maybe (maybe), UNIQUE KEY uk_code (code))").await;
+    run(&pool, Some(&d), "INSERT INTO u VALUES ('a', NULL, 1), ('b', NULL, 2)").await;
+    let p = db::fetch_table_page(&pool, &d, "u", 0, 10).await.unwrap();
+    assert_eq!(p.row_key, db::RowKey::Unique { name: "uk_code".into(), columns: vec!["code".into()] });
+    assert_eq!(db::update_row(&pool, &d, "u", &by_key(&[("code", Some("b"))]), &map(&[("v", Some("9"))])).await.unwrap(), 1);
+    let r = run(&pool, Some(&d), "SELECT v FROM u ORDER BY code").await;
+    assert_eq!(r.rows, vec![vec![json!(1)], vec![json!(9)]]);
+    // キーでない列の組では指せない
+    let err = db::delete_row(&pool, &d, "u", &by_key(&[("v", Some("1"))])).await.unwrap_err();
+    assert!(err.contains("rowKeyMismatch"), "{err}");
+    assert!(db::delete_row(&pool, &d, "u", &db::RowRef::Hash { hash: "x".into() }).await.is_err());
+
+    // キーがまったくない：行のハッシュ。長い値・BLOB・浮動小数・NULL を含んでも指せる
+    run(&pool, Some(&d), "CREATE TABLE h (f FLOAT, body TEXT, bin BLOB, n INT)").await;
+    let long = "x".repeat(db::DISPLAY_LIMIT + 10);
+    run(
+        &pool,
+        Some(&d),
+        &format!("INSERT INTO h VALUES (1.1, '{long}', 0x00FF, NULL), (1.1, '{long}', 0x00FF, NULL), (2.5, 'b', NULL, 7)"),
+    )
+    .await;
+    let p = db::fetch_table_page(&pool, &d, "h", 0, 10).await.unwrap();
+    assert_eq!(p.row_key, db::RowKey::RowHash);
+    assert_eq!(p.columns.len(), 4);
+    assert!(p.rows.iter().all(|r| r.len() == 4), "ハッシュの列が行に残っている");
+    let hashes = p.row_hashes.clone().unwrap();
+    assert_eq!(hashes.len(), 3);
+    // 全列が同じ 2 行は同じハッシュ
+    assert_eq!(hashes[0], hashes[1]);
+    assert_ne!(hashes[0], hashes[2]);
+
+    // 同じ値の 2 行のうち 1 行だけが変わる
+    let first = db::RowRef::Hash { hash: hashes[0].clone() };
+    assert_eq!(db::update_row(&pool, &d, "h", &first, &map(&[("n", Some("1"))])).await.unwrap(), 1);
+    let r = run(&pool, Some(&d), "SELECT COUNT(*) FROM h WHERE n = 1").await;
+    assert_eq!(r.rows[0][0], json!(1));
+    // 変わった後の古いハッシュで、もう 1 行（まだ同じ値）が指せる。3 回目はもう無い
+    assert_eq!(db::delete_row(&pool, &d, "h", &first).await.unwrap(), 1);
+    assert_eq!(db::delete_row(&pool, &d, "h", &first).await.unwrap(), 0);
+    // キーで指そうとしても拒否する
+    assert!(db::delete_row(&pool, &d, "h", &by_key(&[("n", Some("7"))])).await.is_err());
+    let r = run(&pool, Some(&d), "SELECT COUNT(*) FROM h").await;
+    assert_eq!(r.rows[0][0], json!(2));
 }

@@ -22,13 +22,13 @@ export function initFields(columns: string[], row: CellValue[] | null): Field[] 
 /**
  * 送る変更を作る。
  * 追加：触った列だけ（触らない列は DB の既定値に任せる）。
- * 更新：元の値から変えた列だけ。主キーの列と、切り詰めた値の列は送らない。
+ * 更新：元の値から変えた列だけ。キーの列（行の特定に使う列）と、切り詰めた値の列は送らない。
  * バイナリ列はどちらでも送らない（表示の base64 を文字列のまま書くと壊れるため）。
  */
 export function collectChanges(
   mode: "insert" | "update",
   columns: string[],
-  primaryKey: string[],
+  keyColumns: string[],
   binaryColumns: string[],
   fields: Field[],
   original: CellValue[] | null,
@@ -42,7 +42,7 @@ export function collectChanges(
       out[col] = f.isNull ? null : f.value;
       return;
     }
-    if (primaryKey.includes(col) || isTruncated(original ? original[i] : null)) return;
+    if (keyColumns.includes(col) || isTruncated(original ? original[i] : null)) return;
     const before = original && original[i] !== null && original[i] !== undefined ? String(original[i]) : null;
     const next = f.isNull ? null : f.value;
     if (next !== before) out[col] = next;

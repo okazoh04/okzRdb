@@ -185,33 +185,38 @@ pub async fn insert_row(
     db::insert_row(&pool, &database, &table, &values).await
 }
 
-/// 主キーで指定した行の、values の列を更新する
+/// 指定した行（キーか行のハッシュ）の、values の列を更新する。対象がなければエラーにする
 #[tauri::command]
 pub async fn update_row(
     state: State<'_, AppState>,
     connection_id: String,
     database: String,
     table: String,
-    key: BTreeMap<String, Option<String>>,
+    row: db::RowRef,
     values: BTreeMap<String, Option<String>>,
 ) -> Result<u64, String> {
     enforce(&state, &connection_id, Op::UpdateRow).await?;
     let pool = get_pool(&state, &connection_id).await?;
-    db::update_row(&pool, &database, &table, &key, &values).await
+    let n = db::update_row(&pool, &database, &table, &row, &values).await?;
+    // 接続は FOUND_ROWS 付きなので、値が変わらなくても一致した行があれば 1 になる
+    if n == 0 && !values.is_empty() {
+        return Err(crate::errcode::coded("rowNotFound", &[]));
+    }
+    Ok(n)
 }
 
-/// 主キーで指定した行を削除する。対象がなければエラーにする
+/// 指定した行（キーか行のハッシュ）を削除する。対象がなければエラーにする
 #[tauri::command]
 pub async fn delete_row(
     state: State<'_, AppState>,
     connection_id: String,
     database: String,
     table: String,
-    key: BTreeMap<String, Option<String>>,
+    row: db::RowRef,
 ) -> Result<u64, String> {
     enforce(&state, &connection_id, Op::DeleteRow).await?;
     let pool = get_pool(&state, &connection_id).await?;
-    let n = db::delete_row(&pool, &database, &table, &key).await?;
+    let n = db::delete_row(&pool, &database, &table, &row).await?;
     if n == 0 {
         return Err(crate::errcode::coded("rowNotFound", &[]));
     }

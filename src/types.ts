@@ -51,14 +51,32 @@ export interface QueryResult {
 }
 
 /** テーブルの 1 ページ分（閲覧用） */
+/** 行の特定方法。主キー → NOT NULL の UNIQUE キー → 行の全列のハッシュ、の順にバックエンドが選ぶ */
+export type RowKey =
+  | { kind: "primary"; columns: string[] }
+  | { kind: "unique"; name: string; columns: string[] }
+  | { kind: "rowHash" };
+
+/** 書き込む行の指定。テーブルの RowKey に合っていなければバックエンドが拒否する */
+export type RowRef =
+  | { kind: "key"; values: Record<string, string | null> }
+  | { kind: "hash"; hash: string };
+
+/** RowKey のキー列（rowHash なら空） */
+export function keyColumns(k: RowKey): string[] {
+  return k.kind === "rowHash" ? [] : k.columns;
+}
+
 export interface TablePage {
   columns: string[];
   rows: (string | number | boolean | null)[][];
   total: number;
   offset: number;
   limit: number;
-  /** 主キーの列名。空なら行の編集・削除はできない */
-  primaryKey: string[];
+  /** 行の特定方法（更新・削除で使う） */
+  rowKey: RowKey;
+  /** rowKey が rowHash のときだけ、各行のハッシュ（rows と同じ順） */
+  rowHashes: string[] | null;
   /** バイナリ列（BLOB・BINARY・BIT 系）。表示は base64 で、表の中では編集できない */
   binaryColumns: string[];
 }
