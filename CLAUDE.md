@@ -21,7 +21,7 @@
 | 接続 / DB / コレクション | 接続 / データベース / テーブル |
 | ドキュメント | 行 |
 | クエリパッド（mongosh 風 JS） | クエリパッド（SQL） |
-| DB ダンプ（ZIP） | DB ダンプ（mysqldump 相当の SQL か、ZIP 化した CSV。未決定） |
+| DB ダンプ（ZIP） | DB ダンプ（ZIP。`schema/<表>.sql` と `data/<表>.ndjson`） |
 
 ## コマンド
 
@@ -66,8 +66,20 @@ React UI
 | `ssh.rs` | SSH トンネル（russh 0.46）。`127.0.0.1` の空きポート → サーバー側の DB へ転送。`Tunnel` は Drop で停止。ホストキーは TOFU（初回に記録、変われば拒否） |
 | `storage.rs` | `connections.json` の読み書き。パスワードは暗号化して書き、読むときに復号する |
 | `crypto.rs` | AES-256-GCM。暗号鍵は `key.bin`（0600）。暗号化済みは `enc:` で始まる Base64 |
+| `policy.rs` | 環境別ポリシー（`policy.json`）の読み書き・既定値・不足項目の補完（`fill_missing`）、操作の判定 `enforce` |
+| `transfer.rs` | NDJSON の全件入出力、DB のダンプ（ZIP）・リストア。バイナリ列は `{"$binary": base64}`。インポートは 1 トランザクション、INSERT はまとめて送る |
+| `objects.rs` | テーブル以外のオブジェクト（ビュー・ルーチン・トリガー・イベント）の一覧・件数・定義（SHOW CREATE）・削除 |
+| `users.rs` | ユーザー一覧（mysql.user）、権限（SHOW GRANTS）、作成・削除・付与・取り消し。権限と対象は検証してから SQL にする |
+| `errcode.rs` | Rust からユーザー向けのエラーを「種類と引数」で返す。文はフロントの辞書 `errors` |
 
-**現在のコマンド**: `list_connections` / `save_connection` / `remove_connection` / `test_connection` / `connect` / `disconnect` / `list_databases` / `list_tables` / `fetch_table_page` / `insert_row` / `update_row` / `delete_row` / `execute_query`
+**現在のコマンド**
+- 接続: `list_connections` / `save_connection` / `remove_connection` / `test_connection` / `connect` / `disconnect`
+- 一覧・表示: `list_databases` / `list_tables` / `fetch_table_page` / `execute_query`
+- 行: `insert_row` / `update_row` / `delete_row`
+- 全件の入出力: `export_table` / `import_table` / `dump_database` / `restore_database`
+- オブジェクト: `list_objects` / `count_objects` / `show_definition` / `drop_object`
+- ユーザー: `list_users` / `show_grants` / `create_user` / `drop_user` / `grant_privileges` / `revoke_privileges`
+- ポリシー: `get_policy` / `set_policy`
 
 **SSH の扱い**: `ConnectionConfig.ssh` が `Some` ならトンネル経由。`connect` で初めて見たホストキーを接続設定に記録する。記録済みと違えば `HOST_KEY_CHANGED` で接続を拒否する。ホストキーのリセットはフォームの「リセット」で行う。SSH エージェント認証は未対応（鍵ファイルかパスワード）。
 
@@ -92,16 +104,19 @@ React UI
 | ファイル | 役割 |
 |---|---|
 | `types.ts` | `ConnectionConfig`・`EnvironmentTier`・`Selection`・`QueryResult` など。Rust 側の構造体と対応させる |
-| `api.ts` | `invoke()` の薄いラッパー（`api.*`）とエラー文字列化 `errorText` |
-| `policy.ts` | 環境別ポリシーの型・初期値（`DEFAULT_POLICY`）・判定関数 `permissionFor` |
+| `api.ts` | `invoke()` の薄いラッパー（`api.*`）、エラー文字列化 `errorText`、エラーの翻訳 `translateError` |
+| `policy.ts` | 環境別ポリシーの型・初期値（`DEFAULT_POLICY`）・判定関数 `permissionFor`。正は Rust 側で、これは表示と事前確認用の写し |
 | `App.tsx` | レイアウト（タイトルバー・サイドバー・タブ帯・サブタブ・クエリ履歴・下の帯）。接続一覧・選択・開いているタブを持つ |
 | `components/QueryPad.tsx` | SQL の入力と結果。ポリシーで判定してから実行し、履歴に記録する |
-| `transfer.rs` | NDJSON の全件入出力、DB のダンプ（ZIP）・リストア。バイナリ列は `{"$binary": base64}`。インポートは 1 トランザクション、INSERT はまとめて送る |
-| `objects.rs` | テーブル以外のオブジェクト（ビュー・ルーチン・トリガー・イベント）の一覧・件数・定義（SHOW CREATE）。読み取り専用 |
-| `users.rs` | ユーザー一覧（mysql.user）、権限（SHOW GRANTS）、作成・削除・付与・取り消し。権限と対象は検証してから SQL にする |
 | `components/UsersDialog.tsx` | 「ユーザーと権限」画面（タイトルバーの人のアイコン）。接続中のサーバーを選び、ユーザーを選ぶと権限を表示 |
 | `i18n.ts` / `I18nProvider.tsx` / `locales/*.ts` | 多言語。言語の一覧、辞書の選択、保存、ブラウザの言語の判定 |
-| `errcode.rs` | Rust からユーザー向けのエラーを「種類と引数」で返す。文はフロントの辞書 `errors` |
+| `components/TableView.tsx` | テーブルの中身（50 行ずつ）と、表の中での行の追加・編集・削除。判定は `guarded()` |
+| `lib/rowDraft.ts` | 表の中の編集で、変更された列の計算 |
+| `components/PolicySettings.tsx` | ポリシー設定画面（タイトルバーの ⚙）。保存で `set_policy` に送る |
+| `components/ConfirmDialog.tsx` | 「警告」の操作の確認ダイアログ |
+| `components/ContextMenu.tsx` | サイドバーの右クリックメニュー |
+| `components/TitleBar.tsx` | タイトルバー・窓の操作ボタン・掴みしろ（`ResizeHandles`） |
+| `components/About.tsx` | About 画面 |
 | `components/QueryLogPanel.tsx` | クエリ履歴（時刻・結果・所要時間・接続/DB・クエリ） |
 | `lib/sqlOperation.ts` | 文の先頭キーワードから操作（読み取り／queryWrite／queryDdl）を判定。簡易判定で、DB の権限の代わりにはならない |
 | `components/Sidebar.tsx` | 接続 → DB → テーブルのツリー。接続・切断・編集・削除。切断・保存時は一覧キャッシュを捨てる |
@@ -110,12 +125,12 @@ React UI
 
 **接続の状態**: 接続 ID の集合（`connectedIds`）で管理する。接続の保存・削除・切断は Rust 側でプールを閉じるため、フロントも同じ集合から外す。
 
-**ポリシーの操作キー**: `insertRow` / `updateRow` / `deleteRow` / `dropTable` / `truncateTable` / `importTable` / `restoreDatabase` / `queryWrite` / `queryDdl`。
+**ポリシーの操作キー**: `insertRow` / `updateRow` / `deleteRow` / `dropTable` / `truncateTable` / `importTable` / `restoreDatabase` / `queryWrite` / `queryDdl` / `dropObject` / `accountChange`。
 `queryDdl` を分けているのは、MariaDB の DDL が暗黙コミットされ、取り消せないため。
 
 **ポリシーの操作を増やすとき**：`policy.rs` の `OpLevels` と `policy.ts` の `OperationKey` の両方に足す。古い `policy.json` に無い項目は、読み込み時に既定値で補う（`fill_missing`。テストあり）。
 
-**ポリシーの強制（v0.9.0 で決定）**: 正は Rust 側の `policy.json`（`policy.rs`）。判定はバックエンドで行い、**「禁止」は必ず止める**。環境は接続 ID からバックエンドが引く（フロントの値は使わない）。対象は `insert_row` / `update_row` / `delete_row` / `import_table` / `restore_database` / `drop_object` と、`execute_query` の SQL（`sql_operation` で文の種類を判定）。「警告」は確認ダイアログ（フロント）で扱う。フロントの `policy.ts` は表示と事前確認のための写しで、`loadPolicy()` で起動時に読み、設定画面の保存で `set_policy` に送る。
+**ポリシーの強制（v0.9.0 で決定）**: 正は Rust 側の `policy.json`（`policy.rs`）。判定はバックエンドで行い、**「禁止」は必ず止める**。環境は接続 ID からバックエンドが引く（フロントの値は使わない）。対象は `insert_row` / `update_row` / `delete_row` / `import_table` / `restore_database` / `drop_object`、ユーザーの作成・削除・権限の付与と取り消し（`accountChange`）と、`execute_query` の SQL（`sql_operation` で文の種類を判定）。「警告」は確認ダイアログ（フロント）で扱う。フロントの `policy.ts` は表示と事前確認のための写しで、`loadPolicy()` で起動時に読み、設定画面の保存で `set_policy` に送る。
 
 **行の書き込みの約束**: 主キーで行を特定する。主キーのないテーブルは編集・削除できない（追加は可能）。値は文字列でバインドし、数値列への代入は MariaDB の暗黙変換に任せる。BLOB 列は base64 表示のため、編集すると壊れる。表の中の編集で BLOB 列を除外するのは未対応。
 
@@ -156,7 +171,7 @@ Linux デスクトップ（Tauri）の共通ルールに従う。`~/.claude/CLAU
 
 ### バージョニング
 
-`major.minor.patch`。不具合修正・内部整理は patch、小規模な機能追加は minor、大規模な改訂は major。`package.json`・`src-tauri/Cargo.toml`・`src-tauri/tauri.conf.json` の 3 か所を揃えて上げる。現在は `0.6.0`（画面構成を okzMongo と揃えた版。接続・SSH・ツリー・枠・テーブル閲覧・行の追加編集削除・ポリシー設定・About まで）。
+`major.minor.patch`。不具合修正・内部整理は patch、小規模な機能追加は minor、大規模な改訂は major。`package.json`・`src-tauri/Cargo.toml`・`src-tauri/tauri.conf.json` の 3 か所を揃えて上げる。現在は `0.15.0`（多言語対応まで）。
 
 ### Git
 
@@ -182,16 +197,14 @@ Linux デスクトップ（Tauri）の共通ルールに従う。`~/.claude/CLAU
 - ツリーの簡易／詳細モード（サイドバーヘッダーの切り替え。表示の好みなので localStorage `okzrdb-tree-mode` に保存、既定は簡易）。簡易はテーブルだけで、DB 行に件数を出す。詳細はテーブルの下にビュー・プロシージャ・関数・トリガー・イベントを並べ、クリックで定義を読み取り専用で表示する。オブジェクトの削除は、詳細モードの ✕ で行う（ポリシーの「オブジェクトの削除」で判定。警告は確認ダイアログ）。作成・変更は未実装（SQL エディタで行う方針）。
 - ユーザーと権限（タイトルバーの人のアイコン）。作成・削除・権限の付与と取り消しは、ポリシー操作「アカウントの変更」（`accountChange`。既定：本番は禁止、検証は警告、開発は許可）で判定する。権限は一覧（`PRIVILEGES`）からだけ選べ、対象は `*.*` ／ `db.*` ／ `db.テーブル` のみ受け付ける。ユーザー名・パスワードは文字列リテラルとしてエスケープする（`literal`）。テストあり
 - クエリパッド（タブの「クエリ」。`execute_query` で SQL を実行。文の先頭キーワードで読み取り／queryWrite／queryDdl を判定：`lib/sqlOperation.ts`）と、クエリ履歴パネル（下の帯の「クエリ履歴」。直近 500 件）
-- サイドバーのツリー（接続 → DB → テーブル）、テーブル選択時の表示は仮
-- 環境別ポリシーの型と初期値
+- 環境別ポリシー：設定画面、「警告」の確認ダイアログ、「禁止」のバックエンドでの強制（v0.9.0）
+- 多言語（v0.15.0。okzMongo と同じ 18 言語）
 - 4 段のレイアウトと掴みしろ（窓の外縁に重ねる。右端の縦スクロールは内側に寄せる）、サイドバー幅の変更（220〜600px、`okzrdb-sidebar-width` に保存）、配色
 
 **まだのこと（優先順）**
-1. ポリシーの適用（UI の確認ダイアログと、必要ならバックエンドでの強制）
-2. 行の追加・編集・削除を、テーブル画面からできるようにする（v0.5.0 で完了。残りは下の未決定事項）
-4. インポート／エクスポート（全件）、DB ダンプ・リストア
-5. 多言語対応（今は日本語のみ）
-
-**多言語（v0.15.0）**: 18 言語すべての辞書を作成。実機での表示（特に RTL のアラビア語、長い訳語で崩れないか）は未確認。
-
-**未確認**: 実際の MariaDB への接続・クエリ実行は、まだ動作確認していない（この環境に MariaDB がない）。`cargo check` と `tsc`、`vite build` は通している。
+1. 実際の MariaDB での動作確認。ここまでの機能は、まだ一度も実際の DB で動かしていない（この環境に MariaDB がない。`cargo check` と `tsc`、`vite build` は通している）。podman などで MariaDB を用意して確かめる
+2. 多言語の実機での表示確認（特に RTL のアラビア語、長い訳語で崩れないか）
+3. 表の中の編集で BLOB 列を対象から外す（今は base64 表示のまま編集でき、値が壊れる）
+4. 巨大なファイルのインポートを N 行ごとにコミットに分けるか決める（今は 1 トランザクション。原子性とのトレードオフ）
+5. SSH エージェント認証
+6. オブジェクト（ビュー・ルーチンなど）の作成・変更（SQL エディタで行う方針）
