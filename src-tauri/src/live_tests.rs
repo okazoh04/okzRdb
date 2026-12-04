@@ -1,0 +1,443 @@
+//! 実際の MariaDB に当てる結合テスト。
+//!
+//! 環境変数 OKZRDB_TEST_DB（例: `127.0.0.1:3306`）があるときだけ動く。無ければ何もせず通る。
+//! ユーザーは root、パスワードは OKZRDB_TEST_PASSWORD（既定 `okzrdb-test`）。
+//! サーバーは `scripts/test-db.sh start` で立てる。
+//!
+//!   OKZRDB_TEST_DB=127.0.0.1:3306 cargo test --manifest-path src-tauri/Cargo.toml live_
+//!
+//! テストごとに専用の DB（okzrdb_live_<名前>）を作り直すので、並列に走らせてよい。
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use serde_json::{json, Value};
+use sqlx::MySqlPool;
+
+use crate::db::{self, ConnectionConfig};
+use crate::{objects, transfer, users};
+
+fn target() -> Option<(String, u16)> {
+    let v = std::env::var("OKZRDB_TEST_DB").ok()?;
+    let (h, p) = v.rsplit_once(':')?;
+    Some((h.to_string(), p.parse().ok()?))
+}
+
+fn config(password: &str) -> ConnectionConfig {
+    ConnectionConfig {
+        id: "live".into(),
+        name: "live".into(),
+        environment: "development".into(),
+        host: "unused".into(),
+        port: 0,
+        username: "root".into(),
+        password: password.into(),
+        database: None,
+        tls: false,
+        ssh: None,
+    }
+}
+
+fn password() -> String {
+    std::env::var("OKZRDB_TEST_PASSWORD").unwrap_or_else(|_| "okzrdb-test".into())
+}
+
+/// テスト用の DB を作り直してプールを返す。OKZRDB_TEST_DB が無ければ None
+async fn setup(name: &str) -> Option<(MySqlPool, String)> {
+    let (host, port) = target()?;
+    let pool = db::open_pool(&config(&password()), &host, port).await.expect("接続できない");
+    let database = format!("okzrdb_live_{name}");
+    run(&pool, None, &format!("DROP DATABASE IF EXISTS `{database}`")).await;
+    run(&pool, None, &format!("CREATE DATABASE `{database}` CHARACTER SET utf8mb4")).await;
+    Some((pool, database))
+}
+
+async fn run(pool: &MySqlPool, database: Option<&str>, sql: &str) -> db::QueryResult {
+    db::execute(pool, database, sql)
+        .await
+        .unwrap_or_else(|e| panic!("{sql}\n  → {e}"))
+}
+
+fn tmp(name: &str) -> PathBuf {
+    std::env::temp_dir().join(format!("okzrdb-live-{}-{name}", std::process::id()))
+}
+
+fn map(pairs: &[(&str, Option<&str>)]) -> BTreeMap<String, Option<String>> {
+    pairs
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.map(|s| s.to_string())))
+        .collect()
+}
+
+/// 型の確認用テーブル
+const TYPES_TABLE: &str = "CREATE TABLE types (
+    id INT PRIMARY KEY,
+    i_neg INT, u_big BIGINT UNSIGNED, tiny TINYINT, yr YEAR,
+    f FLOAT, d DOUBLE, dc DECIMAL(10,3),
+    dt DATETIME, ts TIMESTAMP NULL, dte DATE, tm TIME,
+    vc VARCHAR(50), txt TEXT, js JSON, en ENUM('a','b'), st SET('x','y'),
+    bl BLOB, vb VARBINARY(8), bt BIT(8), nul VARCHAR(5)
+)";
+const TYPES_ROW: &str = "INSERT INTO types VALUES (
+    1, -5, 18446744073709551615, 127, 2024,
+    1.5, 2.25, 12.345,
+    '2024-01-02 03:04:05', NULL, '2024-01-02', '12:34:56',
+    '日本語 \\'quote\\'', 'long', '{\"a\": [1, 2]}', 'b', 'x,y',
+    0x00FF10, 0xABCD, b'10100101', NULL
+)";
+
+#[tokio::test]
+async fn live_connection() {
+    let Some((host, port)) = target() else { return };
+    let version = db::test_connection(&config(&password()), &host, port).await.unwrap();
+    assert!(version.contains("MariaDB"), "{version}");
+    let err = db::test_connection(&config("wrong-password"), &host, port).await.unwrap_err();
+    assert!(err.contains("Access denied"), "{err}");
+}
+
+#[tokio::test]
+async fn live_lists_and_types() {
+    let Some((pool, d)) = setup("types").await else { return };
+    run(&pool, Some(&d), TYPES_TABLE).await;
+    run(&pool, Some(&d), TYPES_ROW).await;
+    run(&pool, Some(&d), "CREATE VIEW v AS SELECT id FROM types").await;
+
+    assert!(db::list_databases(&pool).await.unwrap().contains(&d));
+    let mut tables = db::list_tables(&pool, &d).await.unwrap();
+    tables.sort();
+    assert_eq!(tables, vec!["types", "v"]);
+
+    let r = run(&pool, Some(&d), "SELECT * FROM types").await;
+    let row: BTreeMap<_, _> = r.columns.iter().cloned().zip(r.rows[0].iter().cloned()).collect();
+    let expect = [
+        ("id", json!(1)),
+        ("i_neg", json!(-5)),
+        ("u_big", json!(18446744073709551615u64)),
+        ("tiny", json!(127)),
+        ("yr", json!(2024)),
+        ("f", json!(1.5)),
+        ("d", json!(2.25)),
+        ("dc", json!("12.345")),
+        ("dt", json!("2024-01-02 03:04:05")),
+        ("ts", Value::Null),
+        ("dte", json!("2024-01-02")),
+        ("tm", json!("12:34:56")),
+        ("vc", json!("日本語 'quote'")),
+        ("txt", json!("long")),
+        ("js", json!("{\"a\": [1, 2]}")),
+        ("en", json!("b")),
+        ("st", json!("x,y")),
+        ("bl", json!("AP8Q")),
+        ("vb", json!("q80=")),
+        ("bt", json!("pQ==")),
+        ("nul", Value::Null),
+    ];
+    for (col, want) in expect {
+        assert_eq!(row[col], want, "列 {col}");
+    }
+    assert!(!r.truncated);
+    assert_eq!(r.affected_rows, None);
+}
+
+#[tokio::test]
+async fn live_execute() {
+    let Some((pool, d)) = setup("exec").await else { return };
+    let r = run(&pool, Some(&d), "CREATE TABLE t (id INT PRIMARY KEY AUTO_INCREMENT, v INT)").await;
+    assert!(r.columns.is_empty());
+
+    let r = run(&pool, Some(&d), "INSERT INTO t (v) VALUES (1), (2), (3)").await;
+    assert_eq!(r.affected_rows, Some(3));
+    let r = run(&pool, Some(&d), "UPDATE t SET v = v + 1 WHERE v >= 2").await;
+    assert_eq!(r.affected_rows, Some(2));
+
+    // 複数文：最後が SELECT なら行を返す
+    let r = run(&pool, Some(&d), "DELETE FROM t WHERE v = 1; SELECT v FROM t ORDER BY v").await;
+    assert_eq!(r.rows, vec![vec![json!(3)], vec![json!(4)]]);
+    assert_eq!(r.affected_rows, None);
+    // 最後が変更系なら、その影響行数
+    let r = run(&pool, Some(&d), "SELECT 1; UPDATE t SET v = v + 10 WHERE v = 3").await;
+    assert_eq!(r.affected_rows, Some(1));
+    run(&pool, Some(&d), "UPDATE t SET v = 3 WHERE v = 13").await;
+
+    // DB を指定しないと、既定 DB が無いのでテーブルが見つからない
+    assert!(db::execute(&pool, None, "SELECT * FROM t").await.is_err());
+    // 構文エラーは DB のエラー文が返る
+    let err = db::execute(&pool, Some(&d), "SELEC 1").await.unwrap_err();
+    assert!(err.contains("syntax"), "{err}");
+
+    // 上限（5000 行）を超えると打ち切る。打ち切った後もプールは使える
+    let r = run(&pool, Some(&d), "SELECT seq FROM seq_1_to_6000").await;
+    assert_eq!(r.rows.len(), db::MAX_ROWS);
+    assert!(r.truncated);
+    for _ in 0..6 {
+        let r = run(&pool, Some(&d), "SELECT COUNT(*) FROM t").await;
+        assert_eq!(r.rows[0][0], json!(2));
+    }
+}
+
+#[tokio::test]
+async fn live_table_page_and_rows() {
+    let Some((pool, d)) = setup("rows").await else { return };
+    run(
+        &pool,
+        Some(&d),
+        "CREATE TABLE t (a INT, b VARCHAR(10), body TEXT, bin BLOB, n INT, PRIMARY KEY (b, a))",
+    )
+    .await;
+
+    // 0 件でも列名が出る。主キーは順序どおり
+    let p = db::fetch_table_page(&pool, &d, "t", 0, 50).await.unwrap();
+    assert_eq!(p.columns, vec!["a", "b", "body", "bin", "n"]);
+    assert_eq!(p.primary_key, vec!["b", "a"]);
+    assert_eq!(p.total, 0);
+    assert!(p.rows.is_empty());
+
+    // 追加（値は文字列でバインドし、数値列は暗黙変換）。NULL も入る
+    for i in 0..120 {
+        let n = i.to_string();
+        let added = db::insert_row(&pool, &d, "t", &map(&[("a", Some(&n)), ("b", Some("k")), ("n", None)]))
+            .await
+            .unwrap();
+        assert_eq!(added, 1);
+    }
+    let long = "あ".repeat(db::DISPLAY_LIMIT + 5);
+    run(
+        &pool,
+        Some(&d),
+        &format!("UPDATE t SET body = '{long}', bin = REPEAT('x', 2000) WHERE a = 0"),
+    )
+    .await;
+
+    // ページ送り
+    let p = db::fetch_table_page(&pool, &d, "t", 100, 50).await.unwrap();
+    assert_eq!(p.total, 120);
+    assert_eq!(p.rows.len(), 20);
+
+    // 長い値は表示用に切り詰める
+    let p = db::fetch_table_page(&pool, &d, "t", 0, 1).await.unwrap();
+    let body = p.rows[0][2].as_str().unwrap();
+    assert_eq!(body.chars().count(), db::DISPLAY_LIMIT + 1);
+    assert!(body.ends_with('…'));
+    assert_eq!(p.rows[0][3], json!("<2000 bytes>"));
+    assert_eq!(p.rows[0][4], Value::Null);
+
+    // 更新・削除は主キーで特定する
+    let key = map(&[("a", Some("5")), ("b", Some("k"))]);
+    let n = db::update_row(&pool, &d, "t", &key, &map(&[("n", Some("42")), ("body", Some("x"))]))
+        .await
+        .unwrap();
+    assert_eq!(n, 1);
+    let r = run(&pool, Some(&d), "SELECT n, body FROM t WHERE a = 5").await;
+    assert_eq!(r.rows[0], vec![json!(42), json!("x")]);
+
+    // 一致しなければ 0 行
+    let none = map(&[("a", Some("999")), ("b", Some("k"))]);
+    assert_eq!(db::delete_row(&pool, &d, "t", &none).await.unwrap(), 0);
+    assert_eq!(db::delete_row(&pool, &d, "t", &key).await.unwrap(), 1);
+    assert_eq!(db::fetch_table_page(&pool, &d, "t", 0, 1).await.unwrap().total, 119);
+
+    // 主キーの重複は DB のエラー
+    let dup = map(&[("a", Some("1")), ("b", Some("k"))]);
+    assert!(db::insert_row(&pool, &d, "t", &dup).await.is_err());
+    // 数値列に数値でない文字列（厳格モードならエラー）
+    let bad = map(&[("a", Some("abc")), ("b", Some("z"))]);
+    assert!(db::insert_row(&pool, &d, "t", &bad).await.is_err());
+}
+
+#[tokio::test]
+async fn live_export_import() {
+    let Some((pool, d)) = setup("transfer").await else { return };
+    run(&pool, Some(&d), TYPES_TABLE).await;
+    run(&pool, Some(&d), TYPES_ROW).await;
+    // まとめて INSERT する単位（1000 行）を超える件数
+    run(
+        &pool,
+        Some(&d),
+        "INSERT INTO types (id, vc, bl) SELECT seq, CONCAT('row', seq), UNHEX(HEX(seq)) FROM seq_2_to_2600",
+    )
+    .await;
+
+    let file = tmp("types.ndjson");
+    let r = transfer::export_table(&pool, &d, "types", &file).await.unwrap();
+    assert_eq!(r.rows, 2600);
+
+    run(&pool, Some(&d), "CREATE TABLE copy LIKE types").await;
+    let r = transfer::import_table(&pool, &d, "copy", &file).await.unwrap();
+    assert_eq!(r.rows, 2600);
+
+    // 元と写しが同じ内容（全列）
+    let diff = run(
+        &pool,
+        Some(&d),
+        "SELECT COUNT(*) FROM (SELECT * FROM types EXCEPT SELECT * FROM copy) x",
+    )
+    .await;
+    assert_eq!(diff.rows[0][0], json!(0));
+    let a = run(&pool, Some(&d), "SELECT * FROM types WHERE id = 1").await;
+    let b = run(&pool, Some(&d), "SELECT * FROM copy WHERE id = 1").await;
+    assert_eq!(a.rows, b.rows);
+
+    // 途中で失敗したら全体が戻る（1 トランザクション）
+    let bad = tmp("bad.ndjson");
+    std::fs::write(&bad, "{\"id\": 1, \"vc\": \"a\"}\n{\"id\": 2}\n").unwrap();
+    run(&pool, Some(&d), "CREATE TABLE empty LIKE types").await;
+    assert!(transfer::import_table(&pool, &d, "empty", &bad).await.is_err());
+    let n = run(&pool, Some(&d), "SELECT COUNT(*) FROM empty").await;
+    assert_eq!(n.rows[0][0], json!(0));
+
+    let _ = std::fs::remove_file(file);
+    let _ = std::fs::remove_file(bad);
+}
+
+#[tokio::test]
+async fn live_dump_restore() {
+    let Some((pool, d)) = setup("dump").await else { return };
+    run(&pool, Some(&d), "CREATE TABLE parent (id INT PRIMARY KEY, name VARCHAR(20))").await;
+    run(
+        &pool,
+        Some(&d),
+        "CREATE TABLE child (id INT PRIMARY KEY, parent_id INT, bin VARBINARY(4), \
+         FOREIGN KEY (parent_id) REFERENCES parent(id))",
+    )
+    .await;
+    run(&pool, Some(&d), "INSERT INTO parent VALUES (1, '親'), (2, 'b')").await;
+    run(&pool, Some(&d), "INSERT INTO child VALUES (10, 1, 0x0001), (11, 2, NULL)").await;
+    run(&pool, Some(&d), "CREATE VIEW v AS SELECT * FROM parent").await;
+
+    let file = tmp("dump.zip");
+    let r = transfer::dump_database(&pool, &d, &file).await.unwrap();
+    assert_eq!((r.tables, r.rows), (2, 4));
+
+    // 別の空の DB へ戻す（子が親より先に入っても外部キーで止まらない）
+    let Some((_, to)) = setup("dump_to").await else { return };
+    let r = transfer::restore_database(&pool, &to, &file).await.unwrap();
+    assert_eq!((r.tables, r.rows), (2, 4));
+    let a = run(&pool, Some(&d), "SELECT * FROM child ORDER BY id").await;
+    let b = run(&pool, Some(&to), "SELECT * FROM child ORDER BY id").await;
+    assert_eq!(a.rows, b.rows);
+    let p = run(&pool, Some(&to), "SELECT name FROM parent WHERE id = 1").await;
+    assert_eq!(p.rows[0][0], json!("親"));
+
+    // 既にテーブルがあれば作らず、データを足す（主キーが重なれば失敗し、全体が戻る）
+    let err = transfer::restore_database(&pool, &to, &file).await;
+    assert!(err.is_err());
+    let n = run(&pool, Some(&to), "SELECT COUNT(*) FROM parent").await;
+    assert_eq!(n.rows[0][0], json!(2));
+
+    let _ = std::fs::remove_file(file);
+    run(&pool, None, &format!("DROP DATABASE `{to}`")).await;
+}
+
+#[tokio::test]
+async fn live_objects() {
+    let Some((pool, d)) = setup("objects").await else { return };
+    run(&pool, Some(&d), "CREATE TABLE t (id INT PRIMARY KEY, n INT)").await;
+    run(&pool, Some(&d), "CREATE VIEW v AS SELECT id FROM t").await;
+    run(&pool, Some(&d), "CREATE PROCEDURE p() SELECT 1").await;
+    run(&pool, Some(&d), "CREATE FUNCTION f() RETURNS INT DETERMINISTIC RETURN 1").await;
+    run(&pool, Some(&d), "CREATE TRIGGER tr BEFORE INSERT ON t FOR EACH ROW SET NEW.n = 1").await;
+    run(&pool, Some(&d), "CREATE EVENT ev ON SCHEDULE EVERY 1 DAY DISABLE DO SELECT 1").await;
+
+    let l = objects::list_objects(&pool, &d).await.unwrap();
+    assert_eq!(l.views, vec!["v"]);
+    let routines: Vec<_> = l.routines.iter().map(|r| (r.name.as_str(), r.kind.as_str())).collect();
+    assert_eq!(routines, vec![("f", "FUNCTION"), ("p", "PROCEDURE")]);
+    assert_eq!(l.triggers, vec!["tr"]);
+    assert_eq!(l.events, vec!["ev"]);
+
+    let c = objects::count_objects(&pool).await.unwrap();
+    let c = &c[&d];
+    assert_eq!((c.views, c.routines, c.triggers, c.events), (1, 2, 1, 1));
+
+    for (kind, name, needle) in [
+        ("view", "v", "VIEW"),
+        ("procedure", "p", "PROCEDURE"),
+        ("function", "f", "FUNCTION"),
+        ("trigger", "tr", "TRIGGER"),
+        ("event", "ev", "EVENT"),
+    ] {
+        let def = objects::show_definition(&pool, &d, kind, name).await.unwrap();
+        assert!(def.contains(needle), "{kind}: {def}");
+        objects::drop_object(&pool, &d, kind, name).await.unwrap();
+    }
+    let l = objects::list_objects(&pool, &d).await.unwrap();
+    assert!(l.views.is_empty() && l.routines.is_empty() && l.triggers.is_empty() && l.events.is_empty());
+    assert!(objects::show_definition(&pool, &d, "table", "t").await.is_err());
+}
+
+#[tokio::test]
+async fn live_users() {
+    let Some((pool, d)) = setup("users").await else { return };
+    run(&pool, Some(&d), "CREATE TABLE t (id INT)").await;
+    let user = "okz'live";
+    let host = "%";
+    let _ = users::drop_user(&pool, user, host).await;
+
+    users::create_user(&pool, user, host, Some("p'w\\d")).await.unwrap();
+    assert!(users::list_users(&pool)
+        .await
+        .unwrap()
+        .iter()
+        .any(|u| u.user == user && u.host == host));
+
+    let privs = vec!["select".to_string(), "INSERT".to_string()];
+    users::grant(&pool, user, host, &privs, &format!("{d}.*"), false).await.unwrap();
+    users::grant(&pool, user, host, &["UPDATE".to_string()], &format!("{d}.t"), true)
+        .await
+        .unwrap();
+    let g = users::show_grants(&pool, user, host).await.unwrap().join("\n");
+    assert!(g.contains(&format!("GRANT SELECT, INSERT ON `{d}`.*")), "{g}");
+    assert!(g.contains(&format!("GRANT UPDATE ON `{d}`.`t`")) && g.contains("WITH GRANT OPTION"), "{g}");
+
+    users::revoke(&pool, user, host, &["INSERT".to_string()], &format!("{d}.*")).await.unwrap();
+    let g = users::show_grants(&pool, user, host).await.unwrap().join("\n");
+    assert!(g.contains(&format!("GRANT SELECT ON `{d}`.*")), "{g}");
+
+    // 作ったユーザーでパスワード（引用符・バックスラッシュ入り）でログインできる
+    let (h, p) = target().unwrap();
+    let mut cfg = config("p'w\\d");
+    cfg.username = user.into();
+    db::test_connection(&cfg, &h, p).await.unwrap();
+
+    users::drop_user(&pool, user, host).await.unwrap();
+    assert!(!users::list_users(&pool).await.unwrap().iter().any(|u| u.user == user));
+}
+
+/// 照合順序が _bin の文字列列と JSON 列は、sqlx が BLOB・VARBINARY と名付けるが、文字列として扱う
+#[tokio::test]
+async fn live_binary_collation_text() {
+    let Some((pool, d)) = setup("bincoll").await else { return };
+    run(
+        &pool,
+        Some(&d),
+        "CREATE TABLE p (id INT PRIMARY KEY, js JSON, vb VARCHAR(10) COLLATE utf8mb4_bin, \
+         tb TEXT COLLATE utf8mb4_bin, bl BLOB, ctl VARBINARY(4))",
+    )
+    .await;
+    run(&pool, Some(&d), "INSERT INTO p VALUES (1, '[1]', 'Ab', '日本', 'utf8', 0x410042)").await;
+
+    // クエリパッド：型が分からないので、中身が文字列として読めれば文字列
+    let want = vec![json!(1), json!("[1]"), json!("Ab"), json!("日本"), json!("utf8"), json!("QQBC")];
+    assert_eq!(run(&pool, Some(&d), "SELECT * FROM p").await.rows[0], want);
+    // テーブル画面：SHOW COLUMNS で型が分かるので、本当のバイナリ列は常に base64
+    let page = vec![json!(1), json!("[1]"), json!("Ab"), json!("日本"), json!("dXRmOA=="), json!("QQBC")];
+    assert_eq!(db::fetch_table_page(&pool, &d, "p", 0, 10).await.unwrap().rows[0], page);
+
+    // 表の中の編集：表示した文字列を書き戻しても変わらない
+    let key = map(&[("id", Some("1"))]);
+    db::update_row(&pool, &d, "p", &key, &map(&[("vb", Some("Ab")), ("js", Some("[1]"))]))
+        .await
+        .unwrap();
+    assert_eq!(run(&pool, Some(&d), "SELECT * FROM p").await.rows[0], want);
+
+    // エクスポート → インポートで同じバイト列に戻る
+    let file = tmp("bincoll.ndjson");
+    transfer::export_table(&pool, &d, "p", &file).await.unwrap();
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains("\"vb\":\"Ab\"") && text.contains("\"ctl\":{\"$binary\":\"QQBC\"}"), "{text}");
+    run(&pool, Some(&d), "CREATE TABLE q LIKE p").await;
+    transfer::import_table(&pool, &d, "q", &file).await.unwrap();
+    let diff = run(&pool, Some(&d), "SELECT COUNT(*) FROM (SELECT * FROM p EXCEPT SELECT * FROM q) x").await;
+    assert_eq!(diff.rows[0][0], json!(0));
+    let _ = std::fs::remove_file(file);
+}

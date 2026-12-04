@@ -441,3 +441,40 @@ async fn get_pool(state: &State<'_, AppState>, id: &str) -> Result<MySqlPool, St
         .cloned()
         .ok_or_else(|| not_connected(id))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state_with(environment: &str) -> AppState {
+        let cfg = ConnectionConfig {
+            id: "c1".into(),
+            name: "c1".into(),
+            environment: environment.into(),
+            host: "h".into(),
+            port: 3306,
+            username: "u".into(),
+            password: String::new(),
+            database: None,
+            tls: false,
+            ssh: None,
+        };
+        AppState::new(std::env::temp_dir(), [0u8; 32], vec![cfg], Policy::default())
+    }
+
+    #[tokio::test]
+    async fn enforce_uses_environment_of_connection() {
+        let prod = state_with("production");
+        // 本番の既定：DDL・オブジェクト削除・アカウント変更は禁止、行の更新は警告（止めない）
+        for op in [Op::QueryDdl, Op::DropObject, Op::AccountChange, Op::ImportTable, Op::RestoreDatabase] {
+            assert!(enforce(&prod, "c1", op).await.is_err(), "{}", op.key());
+        }
+        assert!(enforce(&prod, "c1", Op::UpdateRow).await.is_ok());
+
+        let dev = state_with("development");
+        assert!(enforce(&dev, "c1", Op::QueryDdl).await.is_ok());
+
+        // 知らない接続 ID は止める
+        assert!(enforce(&dev, "nope", Op::UpdateRow).await.is_err());
+    }
+}

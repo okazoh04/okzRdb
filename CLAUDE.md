@@ -36,6 +36,10 @@ npm run dev
 npx tsc --noEmit
 cargo check --manifest-path src-tauri/Cargo.toml
 
+# テスト（OKZRDB_TEST_DB があれば、実際の MariaDB に当てる結合テスト src-tauri/src/live_tests.rs も走る）
+cargo test --manifest-path src-tauri/Cargo.toml
+OKZRDB_TEST_DB=127.0.0.1:3306 cargo test --manifest-path src-tauri/Cargo.toml
+
 # 本番ビルドとインストール
 ./build.sh
 ./install.sh
@@ -90,7 +94,11 @@ React UI
 
 **保存先**: `app_data_dir()`（Linux では `~/.local/share/info.okazoh.okzrdb/`）に `connections.json` と `key.bin`。鍵を失うと保存済みパスワードは復号できない。`key.bin` が壊れている場合は作り直さず起動を止める。
 
-**値の変換（`db.rs` の `decode_cell`）**: 型名で振り分けて JSON 値にする。整数は数値、浮動小数は数値、BLOB・BINARY・BIT は base64 文字列、それ以外（DECIMAL・DATETIME・JSON・TEXT など）は文字列。読めない型は `<型名>` と表示する。
+**値の変換（`db.rs` の `decode_cell`）**: 型名で振り分けて JSON 値にする。整数（YEAR を含む）は数値、浮動小数は数値、BIT は base64 文字列、それ以外（DECIMAL・DATETIME・JSON・TEXT など）は文字列。読めない型は `<型名>` と表示する。
+- **テキストプロトコル（`sqlx::raw_sql`）で読んだ行が前提**。バイナリプロトコル（`sqlx::query`）では DATETIME などが文字列で届かない。エクスポート・ダンプも `raw_sql` で読む。
+- sqlx の型の照合は YEAR・BIT・DECIMAL などを受け付けないため、`try_get_unchecked` で読む。
+- **sqlx は照合順序が `_bin` の文字列列（JSON 型を含む）を BLOB・VARBINARY と名付ける**（文字セットを公開していないので見分けられない）。このため BLOB・BINARY 系は中身で決める：正しい UTF-8 で制御文字（タブ・改行を除く）がなければ文字列、そうでなければ base64（`bytes_as_text`）。接続は utf8mb4 なので、文字列で書き戻しても同じバイト列になる。エクスポートも同じ規則で、文字列にならない値だけ `{"$binary": ...}` にする。
+- テーブル画面は `SHOW COLUMNS` で本当の型が分かるので、バイナリ列はサーバー側で `TO_BASE64` する（常に base64）。
 
 **結果の上限**: `MAX_ROWS`（5000 行）と合計サイズ `MAX_RESULT_BYTES`（16 MiB）で打ち切り、`truncated` を立てる。上限に達したら残りは読まず、途中まで読んだ接続は `detach` して閉じる（未読の結果が残るためプールに戻さない）。全件の扱いはインポート／エクスポートの機能で行う。
 
@@ -100,7 +108,7 @@ React UI
 - クエリ履歴は SQL を先頭 2000 文字までだけ保存する（実行は全文）。
 - 残課題：インポートは 1 トランザクションなので、サーバー側の undo ログが大きくなる。巨大なファイルでは、N 行ごとのコミットに分けることを検討する（原子性とのトレードオフ）。
 
-**接続の作り方**: 接続ごとに 1 つのプール（最大 4 接続）を持つ。`execute` は指定 DB を `USE` してから実行するため、DB を切り替えても接続は増えない。
+**接続の作り方**: 接続ごとに 1 つのプール（最大 4 接続）を持つ。**セッションの状態を変える処理は、使った接続をプールに戻さず閉じる**（`execute` と `restore_database`）。`USE` で切り替えた DB や、利用者の SQL の `SET`・`BEGIN`・一時テーブルが、次にその接続を使う処理へ漏れるのを防ぐため（v0.15.1 で修正。以前は、DB を選ばずに実行した文が、直前に別の処理が `USE` した DB に対して走っていた）。ほかの処理は `db.table` の形で修飾して書き、`USE` しない。
 
 **識別子のエスケープ**: DB 名・テーブル名は必ず `quote_ident()` でバッククォートで囲む。SQL の文字列連結で値を組み立てない（値はバインドする）。
 
@@ -176,7 +184,7 @@ Linux デスクトップ（Tauri）の共通ルールに従う。`~/.claude/CLAU
 
 ### バージョニング
 
-`major.minor.patch`。不具合修正・内部整理は patch、小規模な機能追加は minor、大規模な改訂は major。`package.json`・`src-tauri/Cargo.toml`・`src-tauri/tauri.conf.json` の 3 か所を揃えて上げる。現在は `0.15.0`（多言語対応まで）。
+`major.minor.patch`。不具合修正・内部整理は patch、小規模な機能追加は minor、大規模な改訂は major。`package.json`・`src-tauri/Cargo.toml`・`src-tauri/tauri.conf.json` の 3 か所を揃えて上げる。現在は `0.15.1`（実際の MariaDB で確認して見つかった不具合を修正）。
 
 ### Git
 
@@ -207,7 +215,7 @@ Linux デスクトップ（Tauri）の共通ルールに従う。`~/.claude/CLAU
 - 4 段のレイアウトと掴みしろ（窓の外縁に重ねる。右端の縦スクロールは内側に寄せる）、サイドバー幅の変更（220〜600px、`okzrdb-sidebar-width` に保存）、配色
 
 **まだのこと（優先順）**
-1. 実際の MariaDB での動作確認。ここまでの機能は、まだ一度も実際の DB で動かしていない（この環境に MariaDB がない。`cargo check` と `tsc`、`vite build` は通している）。`scripts/test-db.sh` で MariaDB を立てて確かめる
+1. 実際の MariaDB での動作確認。バックエンドの DB 処理は v0.15.1 で MariaDB 11.8 に当てて確認した（`live_tests.rs`）。残りは SSH トンネルと、画面からの操作
 2. 多言語の実機での表示確認（特に RTL のアラビア語、長い訳語で崩れないか）
 3. 表の中の編集で BLOB 列を対象から外す（今は base64 表示のまま編集でき、値が壊れる）
 4. 巨大なファイルのインポートを N 行ごとにコミットに分けるか決める（今は 1 トランザクション。原子性とのトレードオフ）

@@ -117,13 +117,28 @@ pub async fn list_tables(pool: &MySqlPool, database: &str) -> Result<Vec<String>
 }
 
 /// 指定したデータベースを選択した状態で SQL を実行する。
-/// database が None なら接続の既定 DB のまま実行する
+/// database が None なら接続の既定 DB のまま実行する。
+///
+/// 使った接続はプールに戻さず閉じる。USE による DB の切り替え、利用者の SQL に含まれる
+/// SET・BEGIN・一時テーブルなどのセッションの状態や、打ち切りで読み残した結果が、
+/// 次にその接続を使う処理へ漏れるのを防ぐため（DB を選ばずに実行した文が、
+/// 直前に別の処理が USE した DB に対して走ってしまう）
 pub async fn execute(
     pool: &MySqlPool,
     database: Option<&str>,
     sql: &str,
 ) -> Result<QueryResult, String> {
-    let mut conn = pool.acquire().await.map_err(|e| e.to_string())?;
+    let mut conn = pool.acquire().await.map_err(|e| e.to_string())?.detach();
+    let result = execute_on(&mut conn, database, sql).await;
+    let _ = sqlx::Connection::close(conn).await;
+    result
+}
+
+async fn execute_on(
+    conn: &mut MySqlConnection,
+    database: Option<&str>,
+    sql: &str,
+) -> Result<QueryResult, String> {
     if let Some(db) = database.filter(|d| !d.is_empty()) {
         let use_sql = format!("USE {}", quote_ident(db));
         sqlx::query(&use_sql)
@@ -131,12 +146,7 @@ pub async fn execute(
             .await
             .map_err(|e| e.to_string())?;
     }
-    let result = run_on(&mut conn, sql).await?;
-    // 途中で読むのをやめた接続には未読の結果が残るため、プールに戻さず閉じる
-    if result.truncated {
-        let _ = conn.detach();
-    }
-    Ok(result)
+    run_on(conn, sql).await
 }
 
 async fn run_on(conn: &mut MySqlConnection, sql: &str) -> Result<QueryResult, String> {
@@ -146,19 +156,26 @@ async fn run_on(conn: &mut MySqlConnection, sql: &str) -> Result<QueryResult, St
     let mut affected: Option<u64> = None;
     let mut truncated = false;
     let mut bytes = 0usize;
+    // 今の文が行を返したか。行を返す文の終わりにも結果（影響行数 0）が来るので、それは影響行数にしない
+    let mut returned_rows = false;
 
     let mut stream = sqlx::raw_sql(sql).fetch_many(&mut *conn);
     while let Some(item) = stream.try_next().await.map_err(|e| e.to_string())? {
         match item {
             Either::Left(result) => {
                 // 変更系の文。複数文の場合は最後の影響行数を採る
-                affected = Some(result.rows_affected());
+                if returned_rows {
+                    returned_rows = false;
+                } else {
+                    affected = Some(result.rows_affected());
+                }
             }
             Either::Right(row) => {
                 if columns.is_empty() {
                     columns = row.columns().iter().map(|c| c.name().to_string()).collect();
                 }
                 affected = None;
+                returned_rows = true;
                 // 行数か合計サイズの上限に達したら、残りは読まずに止める
                 if rows.len() >= MAX_ROWS || bytes >= MAX_RESULT_BYTES {
                     truncated = true;
@@ -190,7 +207,11 @@ fn approx_size(v: &serde_json::Value) -> usize {
     }
 }
 
-/// 1 セルを JSON 値に写す。型名で振り分け、読めない型は文字列 → base64 の順に退避する
+/// 1 セルを JSON 値に写す。型名で振り分け、読めない型は文字列 → base64 の順に退避する。
+///
+/// テキストプロトコル（`sqlx::raw_sql`）で読んだ行を前提にする。テキストプロトコルでは
+/// DECIMAL・DATETIME などが文字列で届くので、型の照合を飛ばして文字列として読める
+/// （バイナリプロトコルの `sqlx::query` では日時が構造体で届き、文字列にならない）
 pub(crate) fn decode_cell(row: &sqlx::mysql::MySqlRow, idx: usize) -> serde_json::Value {
     use serde_json::Value;
 
@@ -207,7 +228,13 @@ pub(crate) fn decode_cell(row: &sqlx::mysql::MySqlRow, idx: usize) -> serde_json
     let base = type_name.replace(" UNSIGNED", "");
 
     match base.as_str() {
-        "TINYINT" | "SMALLINT" | "MEDIUMINT" | "INT" | "INTEGER" | "BIGINT" | "YEAR" => {
+        // YEAR は sqlx の型の照合で整数として受け付けられないため、照合を飛ばして整数で読む
+        "YEAR" => {
+            if let Ok(v) = row.try_get_unchecked::<i64, _>(idx) {
+                return Value::from(v);
+            }
+        }
+        "TINYINT" | "SMALLINT" | "MEDIUMINT" | "INT" | "INTEGER" | "BIGINT" => {
             if is_unsigned {
                 if let Ok(v) = row.try_get::<u64, _>(idx) {
                     return Value::from(v);
@@ -223,22 +250,44 @@ pub(crate) fn decode_cell(row: &sqlx::mysql::MySqlRow, idx: usize) -> serde_json
                     .unwrap_or(Value::Null);
             }
         }
-        "BLOB" | "TINYBLOB" | "MEDIUMBLOB" | "LONGBLOB" | "BINARY" | "VARBINARY" | "BIT" => {
-            if let Ok(v) = row.try_get::<Vec<u8>, _>(idx) {
+        // sqlx は照合順序が _bin の文字列列（JSON 型を含む）も BLOB・VARBINARY と名付けるため、
+        // 型名では本当のバイナリと見分けられない。中身が文字列として読めれば文字列にする
+        "BLOB" | "TINYBLOB" | "MEDIUMBLOB" | "LONGBLOB" | "BINARY" | "VARBINARY" => {
+            if let Ok(v) = row.try_get_unchecked::<Vec<u8>, _>(idx) {
+                return match bytes_as_text(&v) {
+                    Some(s) => Value::from(s),
+                    None => Value::from(base64::engine::general_purpose::STANDARD.encode(&v)),
+                };
+            }
+        }
+        // BIT は sqlx の型の照合でバイト列として受け付けられないため、照合を飛ばして読む
+        "BIT" => {
+            if let Ok(v) = row.try_get_unchecked::<Vec<u8>, _>(idx) {
                 return Value::from(base64::engine::general_purpose::STANDARD.encode(v));
             }
         }
         _ => {}
     }
 
-    // 文字列として読めるものは文字列（DECIMAL・DATETIME・JSON・TEXT など）
-    if let Ok(v) = row.try_get::<String, _>(idx) {
+    // 文字列として読めるものは文字列（DECIMAL・DATETIME・JSON・TEXT など）。
+    // DECIMAL などは型の照合で String を受け付けないため、照合を飛ばして読む（UTF-8 でなければ失敗する）
+    if let Ok(v) = row.try_get_unchecked::<String, _>(idx) {
         return Value::from(v);
     }
-    if let Ok(v) = row.try_get::<Vec<u8>, _>(idx) {
+    if let Ok(v) = row.try_get_unchecked::<Vec<u8>, _>(idx) {
         return Value::from(base64::engine::general_purpose::STANDARD.encode(v));
     }
     Value::from(format!("<{}>", type_name))
+}
+
+/// バイト列が文字列として読めれば返す（正しい UTF-8 で、タブ・改行以外の制御文字を含まない）。
+/// 接続は utf8mb4 なので、こうして文字列にした値は、書き戻しても同じバイト列になる
+pub(crate) fn bytes_as_text(bytes: &[u8]) -> Option<&str> {
+    let s = std::str::from_utf8(bytes).ok()?;
+    if s.chars().any(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\r')) {
+        return None;
+    }
+    Some(s)
 }
 
 /// テーブルの 1 ページ分。total は全件数（ページ送りの上限計算に使う）

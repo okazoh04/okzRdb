@@ -15,7 +15,7 @@ use sqlx::mysql::MySqlArguments;
 use sqlx::query::Query;
 use sqlx::{Column, MySql, MySqlConnection, MySqlPool, Row, Transaction, TypeInfo};
 
-use crate::db::{decode_cell, quote_ident};
+use crate::db::{bytes_as_text, decode_cell, quote_ident};
 
 /// 1 回の INSERT に入れる最大の列×行の数（MariaDB のプレースホルダ上限に余裕を持たせる）
 const MAX_PLACEHOLDERS: usize = 60_000;
@@ -41,6 +41,22 @@ fn is_binary_type(type_name: &str) -> bool {
     t.contains("BLOB") || t.contains("BINARY") || t == "BIT"
 }
 
+/// sqlx は照合順序が _bin の文字列列（JSON 型を含む）も BLOB・VARBINARY と名付ける。
+/// 中身が文字列として読めるなら文字列で書く（読み込むと同じバイト列に戻る）。BIT は常にバイナリで書く
+fn binary_value(type_name: &str, bytes: Vec<u8>) -> Value {
+    if !type_name.eq_ignore_ascii_case("BIT") {
+        if let Some(s) = bytes_as_text(&bytes) {
+            return Value::from(s);
+        }
+    }
+    let mut m = Map::new();
+    m.insert(
+        "$binary".to_string(),
+        Value::from(base64::engine::general_purpose::STANDARD.encode(bytes)),
+    );
+    Value::Object(m)
+}
+
 /// テーブルの全行を NDJSON として書く。行数の上限はない（1 行ずつ流す）
 async fn write_table<W: Write>(
     conn: &mut MySqlConnection,
@@ -49,21 +65,16 @@ async fn write_table<W: Write>(
     w: &mut W,
 ) -> Result<u64, String> {
     let sql = format!("SELECT * FROM {}", target(database, table));
-    let mut stream = sqlx::query(&sql).fetch(&mut *conn);
+    // 値の読み方（decode_cell）がテキストプロトコル前提なので、raw_sql で読む
+    let mut stream = sqlx::raw_sql(&sql).fetch(&mut *conn);
     let mut n = 0u64;
     while let Some(row) = stream.try_next().await.map_err(es)? {
         let mut obj = Map::new();
         for (i, col) in row.columns().iter().enumerate() {
             let v = if is_binary_type(col.type_info().name()) {
-                match row.try_get::<Option<Vec<u8>>, _>(i).map_err(es)? {
-                    Some(bytes) => {
-                        let mut m = Map::new();
-                        m.insert(
-                            "$binary".to_string(),
-                            Value::from(base64::engine::general_purpose::STANDARD.encode(bytes)),
-                        );
-                        Value::Object(m)
-                    }
+                // BIT は型の照合でバイト列として受け付けられないため、照合を飛ばして読む
+                match row.try_get_unchecked::<Option<Vec<u8>>, _>(i).map_err(es)? {
+                    Some(bytes) => binary_value(col.type_info().name(), bytes),
                     None => Value::Null,
                 }
             } else {
@@ -260,7 +271,20 @@ pub async fn restore_database(
         .collect::<Result<_, _>>()
         .map_err(es)?;
 
-    let mut tx = pool.begin().await.map_err(es)?;
+    // USE と FOREIGN_KEY_CHECKS で接続の状態を変えるので、使った接続はプールに戻さず閉じる
+    let mut conn = pool.acquire().await.map_err(es)?.detach();
+    let result = restore_on(&mut conn, database, &mut archive, &names).await;
+    let _ = sqlx::Connection::close(conn).await;
+    result
+}
+
+async fn restore_on<R: Read + std::io::Seek>(
+    conn: &mut MySqlConnection,
+    database: &str,
+    archive: &mut zip::ZipArchive<R>,
+    names: &[String],
+) -> Result<TransferResult, String> {
+    let mut tx = sqlx::Connection::begin(&mut *conn).await.map_err(es)?;
     sqlx::query(&format!("USE {}", quote_ident(database)))
         .execute(&mut *tx)
         .await

@@ -2,6 +2,8 @@ mod commands;
 mod crypto;
 mod db;
 mod errcode;
+#[cfg(test)]
+mod live_tests;
 mod objects;
 mod policy;
 mod ssh;
