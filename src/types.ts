@@ -59,6 +59,8 @@ export interface TablePage {
   limit: number;
   /** 主キーの列名。空なら行の編集・削除はできない */
   primaryKey: string[];
+  /** バイナリ列（BLOB・BINARY・BIT 系）。表示は base64 で、表の中では編集できない */
+  binaryColumns: string[];
 }
 
 /** インポート・エクスポート・ダンプ・リストアの結果 */

@@ -137,7 +137,7 @@ export default function TableView({ connectionId, environment, database, table }
     if (!editing || !page) return;
     const cols = page.columns;
     if (editing.kind === "insert") {
-      const values = collectChanges("insert", cols, page.primaryKey, editing.fields, null);
+      const values = collectChanges("insert", cols, page.primaryKey, page.binaryColumns, editing.fields, null);
       if (Object.keys(values).length === 0) {
         setNotice({ ok: false, text: t.errors.noInputColumns });
         return;
@@ -147,7 +147,7 @@ export default function TableView({ connectionId, environment, database, table }
       );
       return;
     }
-    const values = collectChanges("update", cols, page.primaryKey, editing.fields, editing.row);
+    const values = collectChanges("update", cols, page.primaryKey, page.binaryColumns, editing.fields, editing.row);
     if (Object.keys(values).length === 0) {
       setEditing(null);
       return;
@@ -216,21 +216,28 @@ export default function TableView({ connectionId, environment, database, table }
     );
   }
 
-  // 表の中の入力欄（1 セル分）。主キーと切り詰めた値は、既存の行では編集できない
+  // 表の中の入力欄（1 セル分）。主キーと切り詰めた値は、既存の行では編集できない。
+  // バイナリ列は追加でも編集でも触れない（表示の base64 を文字列のまま書くと壊れるため。SQL で編集する）
   function cellEditor(i: number, col: string) {
     if (!editing || !page) return null;
     const f = editing.fields[i];
     const isUpdate = editing.kind === "update";
     const original = isUpdate ? editing.row[i] : null;
-    const locked = isUpdate && (page.primaryKey.includes(col) || isTruncated(original));
+    const binary = page.binaryColumns.includes(col);
+    const locked = binary || (isUpdate && (page.primaryKey.includes(col) || isTruncated(original)));
+    const lockedTitle = binary
+      ? t.table.lockedBinary
+      : isTruncated(original)
+        ? t.table.lockedLong
+        : t.table.lockedKey;
     return (
       <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
         <input
           autoFocus={i === 0}
           value={f.isNull ? "" : f.value}
           disabled={f.isNull || locked}
-          placeholder={f.isNull ? t.table.nullLabel : isUpdate ? "" : t.table.defaultHint}
-          title={locked ? (isTruncated(original) ? t.table.lockedLong : t.table.lockedKey) : undefined}
+          placeholder={f.isNull ? t.table.nullLabel : isUpdate || binary ? "" : t.table.defaultHint}
+          title={locked ? lockedTitle : undefined}
           onChange={(e) => setField(i, { value: e.target.value, isNull: false })}
           onKeyDown={(e) => {
             if (e.key === "Enter") saveEditing();

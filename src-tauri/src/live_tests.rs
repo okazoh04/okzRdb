@@ -541,3 +541,34 @@ async fn live_ssh_key_and_traffic() {
     }
     run(&pool, None, &format!("DROP DATABASE `{d}`")).await;
 }
+
+/// バイナリ列：表の中では書き込めない。バイナリの主キーでも行を指して更新・削除できる
+#[tokio::test]
+async fn live_binary_columns_in_table() {
+    let Some((pool, d)) = setup("binedit").await else { return };
+    run(&pool, Some(&d), "CREATE TABLE u (id BINARY(16) PRIMARY KEY, body BLOB, flag BIT(1), note VARCHAR(10))").await;
+    run(&pool, Some(&d), "INSERT INTO u VALUES (UNHEX('00112233445566778899AABBCCDDEEFF'), 0x00, b'1', 'a'), (0x41, NULL, b'0', 'b')").await;
+
+    let p = db::fetch_table_page(&pool, &d, "u", 0, 10).await.unwrap();
+    assert_eq!(p.binary_columns, vec!["id", "body", "flag"]);
+    let ids: Vec<_> = p.rows.iter().map(|r| r[0].clone()).collect();
+    // 主キーのバイナリも base64（中身が文字列として読める 0x41... でも base64）
+    assert!(ids.contains(&json!("ABEiM0RVZneImaq7zN3u/w==")), "{ids:?}");
+    assert!(ids.contains(&json!("QQAAAAAAAAAAAAAAAAAAAA==")), "{ids:?}");
+
+    // 主キーが base64 でも行を指せる
+    let key = map(&[("id", Some("ABEiM0RVZneImaq7zN3u/w=="))]);
+    assert_eq!(db::update_row(&pool, &d, "u", &key, &map(&[("note", Some("z"))])).await.unwrap(), 1);
+    let r = run(&pool, Some(&d), "SELECT note FROM u WHERE id = UNHEX('00112233445566778899AABBCCDDEEFF')").await;
+    assert_eq!(r.rows[0][0], json!("z"));
+
+    // バイナリ列への書き込みは止める（追加・更新とも）
+    let err = db::update_row(&pool, &d, "u", &key, &map(&[("body", Some("AA=="))])).await.unwrap_err();
+    assert!(err.contains("binaryNotEditable"), "{err}");
+    let err = db::insert_row(&pool, &d, "u", &map(&[("id", Some("x")), ("note", Some("c"))])).await.unwrap_err();
+    assert!(err.contains("binaryNotEditable"), "{err}");
+
+    let key2 = map(&[("id", Some("QQAAAAAAAAAAAAAAAAAAAA=="))]);
+    assert_eq!(db::delete_row(&pool, &d, "u", &key2).await.unwrap(), 1);
+    assert_eq!(db::fetch_table_page(&pool, &d, "u", 0, 10).await.unwrap().total, 1);
+}

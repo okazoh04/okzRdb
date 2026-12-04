@@ -23,17 +23,20 @@ export function initFields(columns: string[], row: CellValue[] | null): Field[] 
  * 送る変更を作る。
  * 追加：触った列だけ（触らない列は DB の既定値に任せる）。
  * 更新：元の値から変えた列だけ。主キーの列と、切り詰めた値の列は送らない。
+ * バイナリ列はどちらでも送らない（表示の base64 を文字列のまま書くと壊れるため）。
  */
 export function collectChanges(
   mode: "insert" | "update",
   columns: string[],
   primaryKey: string[],
+  binaryColumns: string[],
   fields: Field[],
   original: CellValue[] | null,
 ): Record<string, string | null> {
   const out: Record<string, string | null> = {};
   columns.forEach((col, i) => {
     const f = fields[i];
+    if (binaryColumns.includes(col)) return;
     if (mode === "insert") {
       if (!f.touched) return;
       out[col] = f.isNull ? null : f.value;

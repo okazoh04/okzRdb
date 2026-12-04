@@ -301,6 +301,8 @@ pub struct TablePage {
     pub limit: u64,
     /// 主キーの列名（順序どおり）。空なら編集・削除できない
     pub primary_key: Vec<String>,
+    /// バイナリ列（BLOB・BINARY・BIT 系）の列名。表示は base64 で、表の中では編集できない
+    pub binary_columns: Vec<String>,
 }
 
 /// 1 ページの最大行数（画面から要求される値の上限）
@@ -318,14 +320,7 @@ pub async fn fetch_table_page(
     let target = format!("{}.{}", quote_ident(database), quote_ident(table));
     let mut conn = pool.acquire().await.map_err(|e| e.to_string())?;
 
-    // 列名と型（SHOW COLUMNS の Field と Type）
-    let defs: Vec<(String, String)> = sqlx::query(&format!("SHOW COLUMNS FROM {target}"))
-        .fetch_all(&mut *conn)
-        .await
-        .map_err(|e| e.to_string())?
-        .iter()
-        .map(|r| (r.get::<String, _>(0), r.get::<String, _>(1)))
-        .collect();
+    let defs = column_types(&mut conn, database, table).await?;
     let columns: Vec<String> = defs.iter().map(|(n, _)| n.clone()).collect();
 
     let total: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {target}"))
@@ -335,12 +330,24 @@ pub async fn fetch_table_page(
 
     let primary_key = primary_key(&mut conn, database, table).await?;
 
-    // 長い文字列・バイナリは先頭だけをサーバー側で返す（表示用）。主キーの列は切り詰めない（行を指せなくなるため）
+    let binary_columns: Vec<String> = defs
+        .iter()
+        .filter(|(_, ty)| is_binary_type(ty))
+        .map(|(n, _)| n.clone())
+        .collect();
+
+    // 長い文字列・バイナリは先頭だけをサーバー側で返す（表示用）。主キーの列は切り詰めない（行を指せなくなるため）。
+    // バイナリの主キーは base64 で返し、更新・削除の条件では FROM_BASE64 で戻す（key_condition）
     let select_list = defs
         .iter()
         .map(|(name, ty)| {
             if primary_key.contains(name) {
-                quote_ident(name)
+                if is_binary_type(ty) {
+                    let c = quote_ident(name);
+                    format!("TO_BASE64({c}) AS {c}")
+                } else {
+                    quote_ident(name)
+                }
             } else {
                 display_expr(name, ty)
             }
@@ -358,7 +365,48 @@ pub async fn fetch_table_page(
         offset,
         limit,
         primary_key,
+        binary_columns,
     })
+}
+
+/// 列名と型（SHOW COLUMNS の Field と Type）
+async fn column_types(
+    conn: &mut MySqlConnection,
+    database: &str,
+    table: &str,
+) -> Result<Vec<(String, String)>, String> {
+    Ok(sqlx::query(&format!("SHOW COLUMNS FROM {}", target_of(database, table)))
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(|e| e.to_string())?
+        .iter()
+        .map(|r| (r.get::<String, _>(0), r.get::<String, _>(1)))
+        .collect())
+}
+
+/// SHOW COLUMNS の型がバイナリか（BLOB・BINARY・VARBINARY・BIT）
+fn is_binary_type(ty: &str) -> bool {
+    let t = ty.to_ascii_lowercase();
+    t.contains("blob") || t.contains("binary") || t.starts_with("bit")
+}
+
+/// テーブルのバイナリ列の名前。書き込みの前に、値を文字列で入れてはいけない列を調べる
+async fn binary_columns_of(pool: &MySqlPool, database: &str, table: &str) -> Result<Vec<String>, String> {
+    let mut conn = pool.acquire().await.map_err(|e| e.to_string())?;
+    Ok(column_types(&mut conn, database, table)
+        .await?
+        .into_iter()
+        .filter(|(_, ty)| is_binary_type(ty))
+        .map(|(n, _)| n)
+        .collect())
+}
+
+/// バイナリ列には、表示の base64 を文字列のまま書くと壊れるので、書き込ませない
+fn reject_binary(values: &BTreeMap<String, Option<String>>, binary: &[String]) -> Result<(), String> {
+    match values.keys().find(|c| binary.contains(c)) {
+        Some(c) => Err(crate::errcode::coded("binaryNotEditable", &[c])),
+        None => Ok(()),
+    }
 }
 
 /// 主キーの列名を順序どおりに返す（information_schema を参照）
@@ -394,6 +442,7 @@ pub async fn insert_row(
     if values.is_empty() {
         return Err(crate::errcode::coded("valuesRequired", &[]));
     }
+    reject_binary(values, &binary_columns_of(pool, database, table).await?)?;
     let cols = values.keys().map(|c| quote_ident(c)).collect::<Vec<_>>().join(", ");
     let marks = vec!["?"; values.len()].join(", ");
     let sql = format!("INSERT INTO {} ({cols}) VALUES ({marks})", target_of(database, table));
@@ -419,12 +468,14 @@ pub async fn update_row(
     if values.is_empty() {
         return Ok(0);
     }
+    let binary = binary_columns_of(pool, database, table).await?;
+    reject_binary(values, &binary)?;
     let set = values
         .keys()
         .map(|c| format!("{} = ?", quote_ident(c)))
         .collect::<Vec<_>>()
         .join(", ");
-    let (wh, key_vals) = where_clause(key);
+    let (wh, key_vals) = where_clause(key, &binary);
     let sql = format!("UPDATE {} SET {set} WHERE {wh}", target_of(database, table));
     let mut q = sqlx::query(&sql);
     for v in values.values() {
@@ -447,7 +498,8 @@ pub async fn delete_row(
     if key.is_empty() {
         return Err(crate::errcode::coded("pkRequired", &[]));
     }
-    let (wh, key_vals) = where_clause(key);
+    let binary = binary_columns_of(pool, database, table).await?;
+    let (wh, key_vals) = where_clause(key, &binary);
     let sql = format!("DELETE FROM {} WHERE {wh}", target_of(database, table));
     let mut q = sqlx::query(&sql);
     for v in key_vals {
@@ -457,10 +509,17 @@ pub async fn delete_row(
     Ok(r.rows_affected())
 }
 
-fn where_clause(key: &BTreeMap<String, Option<String>>) -> (String, Vec<Option<String>>) {
+/// 主キーで行を指す条件。バイナリの主キーは画面に base64 で出しているので、FROM_BASE64 で戻して比べる
+fn where_clause(key: &BTreeMap<String, Option<String>>, binary: &[String]) -> (String, Vec<Option<String>>) {
     let wh = key
         .keys()
-        .map(|c| format!("{} = ?", quote_ident(c)))
+        .map(|c| {
+            if binary.contains(c) {
+                format!("{} = FROM_BASE64(?)", quote_ident(c))
+            } else {
+                format!("{} = ?", quote_ident(c))
+            }
+        })
         .collect::<Vec<_>>()
         .join(" AND ");
     (wh, key.values().cloned().collect())
@@ -470,7 +529,7 @@ fn where_clause(key: &BTreeMap<String, Option<String>>) -> (String, Vec<Option<S
 fn display_expr(name: &str, ty: &str) -> String {
     let c = quote_ident(name);
     let t = ty.to_ascii_lowercase();
-    let body = if t.contains("blob") || t.contains("binary") || t.starts_with("bit") {
+    let body = if is_binary_type(ty) {
         format!("IF(LENGTH({c}) > {DISPLAY_LIMIT}, CONCAT('<', LENGTH({c}), ' bytes>'), TO_BASE64({c}))")
     } else if t.contains("char") || t.contains("text") || t.contains("json") || t.contains("enum") || t.contains("set(") {
         format!("IF(CHAR_LENGTH({c}) > {DISPLAY_LIMIT}, CONCAT(LEFT({c}, {DISPLAY_LIMIT}), '…'), {c})")
