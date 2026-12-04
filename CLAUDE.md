@@ -39,6 +39,11 @@ cargo check --manifest-path src-tauri/Cargo.toml
 # 本番ビルドとインストール
 ./build.sh
 ./install.sh
+
+# 動作確認用の MariaDB（podman のコンテナ。toolbox の中からはホストの podman を使う）
+scripts/test-db.sh start    # 127.0.0.1:3306 / root / okzrdb-test / DB okzrdb_test
+scripts/test-db.sh stop     # 停止（データは残る）
+scripts/test-db.sh status | shell | clean   # 状態 / クライアントで接続 / コンテナとデータを消す
 ```
 
 > **Wayland の注意**: WebKit2GTK が Wayland で `Error 71 (EPROTO)` を出す既知バグがあるため、`GDK_BACKEND=x11` が必要。
@@ -202,7 +207,7 @@ Linux デスクトップ（Tauri）の共通ルールに従う。`~/.claude/CLAU
 - 4 段のレイアウトと掴みしろ（窓の外縁に重ねる。右端の縦スクロールは内側に寄せる）、サイドバー幅の変更（220〜600px、`okzrdb-sidebar-width` に保存）、配色
 
 **まだのこと（優先順）**
-1. 実際の MariaDB での動作確認。ここまでの機能は、まだ一度も実際の DB で動かしていない（この環境に MariaDB がない。`cargo check` と `tsc`、`vite build` は通している）。podman などで MariaDB を用意して確かめる
+1. 実際の MariaDB での動作確認。ここまでの機能は、まだ一度も実際の DB で動かしていない（この環境に MariaDB がない。`cargo check` と `tsc`、`vite build` は通している）。`scripts/test-db.sh` で MariaDB を立てて確かめる
 2. 多言語の実機での表示確認（特に RTL のアラビア語、長い訳語で崩れないか）
 3. 表の中の編集で BLOB 列を対象から外す（今は base64 表示のまま編集でき、値が壊れる）
 4. 巨大なファイルのインポートを N 行ごとにコミットに分けるか決める（今は 1 トランザクション。原子性とのトレードオフ）
