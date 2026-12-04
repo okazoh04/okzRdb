@@ -122,6 +122,7 @@ React UI
 | `types.ts` | `ConnectionConfig`・`EnvironmentTier`・`Selection`・`QueryResult` など。Rust 側の構造体と対応させる |
 | `api.ts` | `invoke()` の薄いラッパー（`api.*`）、エラー文字列化 `errorText`、エラーの翻訳 `translateError` |
 | `policy.ts` | 環境別ポリシーの型・初期値（`DEFAULT_POLICY`）・判定関数 `permissionFor`。正は Rust 側で、これは表示と事前確認用の写し |
+| `PolicyGuard.tsx` | 書き込みの前の判定とダイアログ（okzMongo の `PolicyProvider` と同じ見た目）。各画面は `useGuard()` の `guard({ env, op, detail })` を呼ぶだけ。許可なら true、警告なら環境色の枠の確認（「実行する」は赤）、禁止なら知らせて false。`detail` はその操作の具体的な説明で、確認の下段に出す |
 | `App.tsx` | レイアウト（タイトルバー・サイドバー・タブ帯・サブタブ・クエリ履歴・下の帯）。接続一覧・選択・開いているタブを持つ |
 | `components/QueryPad.tsx` | SQL の入力と結果。ポリシーで判定してから実行し、履歴に記録する |
 | `components/UsersDialog.tsx` | 「ユーザーと権限」画面（タイトルバーの人のアイコン）。接続中のサーバーを選び、ユーザーを選ぶと権限を表示 |
@@ -142,6 +143,8 @@ React UI
 **接続の状態**: 接続 ID の集合（`connectedIds`）で管理する。接続の保存・削除・切断は Rust 側でプールを閉じるため、フロントも同じ集合から外す。
 
 **ポリシーの操作キー**: `insertRow` / `updateRow` / `deleteRow` / `dropTable` / `truncateTable` / `importTable` / `restoreDatabase` / `queryWrite` / `queryDdl` / `dropObject` / `accountChange`。
+`dropTable` / `truncateTable` はサイドバーのテーブルの ✕・まとめて削除・右クリックの TRUNCATE で使う（v0.18.0）。既定は okzMongo のコレクション削除と同じく本番も「警告」。クエリパッドの `DROP TABLE` は `queryDdl` で判定する（入口が違うため）。
+**確認の出し方（okzMongo と同じ）**: ポリシーの判定は `guard()`。削除（テーブル・オブジェクト）は、判定を通った後に許可でも必ず最終確認（`ConfirmDialog`）を出す。
 `queryDdl` を分けているのは、MariaDB の DDL が暗黙コミットされ、取り消せないため。
 
 **ポリシーの操作を増やすとき**：`policy.rs` の `OpLevels` と `policy.ts` の `OperationKey` の両方に足す。古い `policy.json` に無い項目は、読み込み時に既定値で補う（`fill_missing`。テストあり）。
@@ -172,8 +175,9 @@ React UI
 
 **画面構成は okzMongo と双子にそろえる。** 新しい画面や部品は、作る前に okzMongo の同種の画面（`src/App.tsx`・`src/components/*.tsx`）を読み、構成・ボタンの置き場所・見た目を合わせる。違う場合は理由を CLAUDE.md に書く（例：DB の概念の違い）。
 
-- 構成：タイトルバー（現在地・⚙設定・ⓘ About・窓の操作）／サイドバー（接続行と DB・テーブルの入れ子）／メイン（上端 4px の環境色、タブ帯、サブタブ）／下の帯。
+- 構成：タイトルバー（現在地・⚙設定・ⓘ About・窓の操作）／サイドバー（接続行と DB・テーブルの入れ子。テーブル行はチェックボックス・名前・✕。チェックすると「すべて選択」の行に「選択 N 件を削除」が出る。接続の ⋯ に編集・複製・削除）／メイン（上端 4px の環境色、タブ帯、サブタブ）／下の帯。
 - 掴みしろは `components/TitleBar.tsx` の `ResizeHandles`。窓の外縁 `EDGE`（5px）に重ねる（okzMongo v0.22.1 と同じ。外側の余白は取らない）。角は 10px。右端に接する縦スクロール（テーブルの一覧など）は `EDGE` 分内側に寄せ、掴みしろに覆われないようにする。
+- okzMongo にあって okzRdb に入れていないもの（v0.18.0 で判断）：DB 名の変更、テーブルのコピーと貼り付け、DB とテーブルの作成。MariaDB では SQL（`RENAME TABLE`・`CREATE TABLE ... LIKE`・`CREATE DATABASE`）で簡単にできるため後回し。
 - ⚙ の画面は okzMongo では「ポリシー設定」だけだが、okzRdb では題名を「設定」にし、「ポリシー設定」と「インポート」の欄を並べる（インポートのコミット間隔を置く場所が要るため。v0.17.0）。
 - 外側の余白（padding）を取ると、地色の違いで窓の周りに枠のような線が見える。このため余白は使わない。
 
@@ -193,7 +197,7 @@ Linux デスクトップ（Tauri）の共通ルールに従う。`~/.claude/CLAU
 
 ### バージョニング
 
-`major.minor.patch`。不具合修正・内部整理は patch、小規模な機能追加は minor、大規模な改訂は major。`package.json`・`src-tauri/Cargo.toml`・`src-tauri/tauri.conf.json` の 3 か所を揃えて上げる。現在は `0.17.1`（タイトルバーのダブルクリックを okzMongo と同じく Tauri に任せた）。
+`major.minor.patch`。不具合修正・内部整理は patch、小規模な機能追加は minor、大規模な改訂は major。`package.json`・`src-tauri/Cargo.toml`・`src-tauri/tauri.conf.json` の 3 か所を揃えて上げる。現在は `0.18.0`（警告・禁止のダイアログを okzMongo とそろえ、テーブルの削除・TRUNCATE・接続の複製を足した）。
 
 ### Git
 

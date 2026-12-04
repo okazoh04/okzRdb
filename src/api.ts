@@ -29,6 +29,10 @@ export const api = {
   ) => invoke<number>("update_row", { connectionId, database, table, row, values }),
   deleteRow: (connectionId: string, database: string, table: string, row: RowRef) =>
     invoke<number>("delete_row", { connectionId, database, table, row }),
+  dropTable: (connectionId: string, database: string, table: string) =>
+    invoke<void>("drop_table", { connectionId, database, table }),
+  truncateTable: (connectionId: string, database: string, table: string) =>
+    invoke<void>("truncate_table", { connectionId, database, table }),
   exportTable: (connectionId: string, database: string, table: string, path: string) =>
     invoke<TransferResult>("export_table", { connectionId, database, table, path }),
   /** commitEvery 行ごとにコミットする（0 なら全体を 1 つのトランザクション） */

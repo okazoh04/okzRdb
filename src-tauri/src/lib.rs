@@ -59,6 +59,8 @@ pub fn run() {
             insert_row,
             update_row,
             delete_row,
+            drop_table,
+            truncate_table,
         ])
         .run(tauri::generate_context!())
         .expect("error while running okzRdb");

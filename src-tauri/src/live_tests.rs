@@ -463,6 +463,18 @@ async fn live_binary_collation_text() {
     let _ = std::fs::remove_file(file);
 }
 
+#[tokio::test]
+async fn live_drop_and_truncate_table() {
+    let Some((pool, d)) = setup("droptable").await else { return };
+    run(&pool, Some(&d), "CREATE TABLE `a``b` (id INT PRIMARY KEY)").await;
+    run(&pool, Some(&d), "INSERT INTO `a``b` VALUES (1), (2)").await;
+    db::truncate_table(&pool, &d, "a`b").await.unwrap();
+    assert_eq!(db::fetch_table_page(&pool, &d, "a`b", 0, 10).await.unwrap().total, 0);
+    db::drop_table(&pool, &d, "a`b").await.unwrap();
+    assert!(db::list_tables(&pool, &d).await.unwrap().is_empty());
+    assert!(db::drop_table(&pool, &d, "a`b").await.is_err());
+}
+
 // ---- SSH トンネル（OKZRDB_TEST_SSH=127.0.0.1:2222 があるときだけ） ----
 
 fn ssh_target() -> Option<(String, u16)> {

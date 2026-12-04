@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
 import { api, errorText } from "../api";
-import { envLabel, opLabel, policyLevel } from "../policy";
+import { envLabel } from "../policy";
 import { useI18n } from "../i18n";
+import { useGuard } from "../PolicyGuard";
 import type { ConnectionConfig, UserAccount } from "../types";
-import ConfirmDialog from "./ConfirmDialog";
 
 type Props = {
   /** 接続中のサーバーだけを選べる */
@@ -42,7 +42,7 @@ export default function UsersDialog({ connected, initialConnectionId, onClose }:
   const [notice, setNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
-  const [pending, setPending] = useState<{ message: string; danger?: boolean; run: () => Promise<void> } | null>(null);
+  const guard = useGuard();
 
   // フォームの入力
   const [newUser, setNewUser] = useState("");
@@ -94,19 +94,10 @@ export default function UsersDialog({ connected, initialConnectionId, onClose }:
     }
   }
 
-  // 変更の前にポリシーを確かめる
-  function guarded(message: string, run: () => Promise<void>, danger = false) {
+  // 変更の前にポリシーを確かめる（警告なら確認、禁止なら知らせる）
+  async function guarded(detail: string, run: () => Promise<void>) {
     if (!conn) return;
-    const level = policyLevel(conn.environment, "accountChange");
-    if (level === "block") {
-      setError(tpl(t.policy.blocked, { env: envLabel(conn.environment), op: opLabel("accountChange") }));
-      return;
-    }
-    if (level === "warn") {
-      setPending({ message, danger, run });
-      return;
-    }
-    void run();
+    if (await guard({ env: conn.environment, op: "accountChange", detail })) await run();
   }
 
   // 変更を実行し、一覧を読み直す
@@ -130,7 +121,7 @@ export default function UsersDialog({ connected, initialConnectionId, onClose }:
       setError(t.errors.userNameRequired);
       return;
     }
-    guarded(tpl(t.users.createConfirm, { account: `${user}@${host}` }), () =>
+    void guarded(tpl(t.users.createConfirm, { account: `${user}@${host}` }), () =>
       change(tpl(t.users.createDone, { account: `${user}@${host}` }), async () => {
         await api.createUser(connId, user, host, newPassword || null);
         setNewPassword("");
@@ -142,10 +133,9 @@ export default function UsersDialog({ connected, initialConnectionId, onClose }:
     if (!selected) return;
     const u = selected;
     const self = conn && u.user === conn.username;
-    guarded(
+    void guarded(
       tpl(t.users.dropConfirm, { account: `${u.user}@${u.host}`, self: self ? t.users.dropSelfNote : "" }),
       () => change(tpl(t.users.dropDone, { account: `${u.user}@${u.host}` }), () => api.dropUser(connId, u.user, u.host)),
-      true,
     );
   }
 
@@ -158,7 +148,7 @@ export default function UsersDialog({ connected, initialConnectionId, onClose }:
       return;
     }
     const text = tpl(t.users.grantConfirm, { account: target, privs: privs.join(", "), action: revoke ? t.common.revoke : t.common.grant, object });
-    guarded(
+    void guarded(
       text + (!revoke && withGrant ? t.users.grantConfirmNote : ""),
       () =>
         change(revoke ? tpl(t.users.revokeDone, { account: target }) : tpl(t.users.grantDone, { account: target }), () =>
@@ -166,7 +156,6 @@ export default function UsersDialog({ connected, initialConnectionId, onClose }:
             ? api.revokePrivileges(connId, u.user, u.host, privs, object)
             : api.grantPrivileges(connId, u.user, u.host, privs, object, withGrant),
         ),
-      revoke,
     );
   }
 
@@ -367,20 +356,6 @@ export default function UsersDialog({ connected, initialConnectionId, onClose }:
           </button>
         </div>
 
-        {pending && (
-          <ConfirmDialog
-            title={t.users.accountChange}
-            message={pending.message}
-            environment={conn?.environment ?? "development"}
-            danger={pending.danger}
-            onCancel={() => setPending(null)}
-            onConfirm={() => {
-              const r = pending.run;
-              setPending(null);
-              void r();
-            }}
-          />
-        )}
       </div>
     </div>
   );

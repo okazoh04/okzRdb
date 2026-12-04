@@ -1,10 +1,12 @@
 import { useEffect, useState } from "react";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { api, errorText } from "../api";
-import { ENV_COLOR, envLabel, opLabel, policyLevel } from "../policy";
+import { ENV_COLOR, envLabel, opLabel } from "../policy";
+import type { OperationKey } from "../policy";
 import { useI18n } from "../i18n";
 import type { Messages } from "../i18n";
-import type { ConnectionConfig, ObjectCounts, ObjectList, Selection } from "../types";
+import { useGuard } from "../PolicyGuard";
+import type { ConnectionConfig, EnvironmentTier, ObjectCounts, ObjectList, Selection } from "../types";
 import ConfirmDialog from "./ConfirmDialog";
 import ContextMenu from "./ContextMenu";
 
@@ -18,6 +20,10 @@ type Props = {
   onConnected: (id: string) => void;
   onDisconnected: (id: string) => void;
   onSelect: (s: Selection) => void;
+  /** 接続を複製する（名前に「のコピー」を付けて保存） */
+  onDuplicate: (c: ConnectionConfig) => void;
+  /** テーブルを削除した（開いているタブを閉じる） */
+  onTableDropped: (s: Selection) => void;
   /** 結果を下の帯に出す（ダンプ・リストアの進み具合） */
   onNotice: (text: string, ok: boolean) => void;
 };
@@ -129,9 +135,12 @@ export default function Sidebar({
   onConnected,
   onDisconnected,
   onSelect,
+  onDuplicate,
+  onTableDropped,
   onNotice,
 }: Props) {
   const { t: dict, tpl } = useI18n();
+  const guard = useGuard();
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [dbs, setDbs] = useState<Record<string, string[]>>({});
   const [dbOpen, setDbOpen] = useState<Record<string, boolean>>({});
@@ -140,16 +149,25 @@ export default function Sidebar({
   const [connecting, setConnecting] = useState<string | null>(null);
   const [connMenu, setConnMenu] = useState<{ id: string; x: number; y: number } | null>(null);
   const [confirmRemove, setConfirmRemove] = useState<ConnectionConfig | null>(null);
-  const [pendingRestore, setPendingRestore] = useState<{ conn: ConnectionConfig; db: string } | null>(null);
   const [mode, setModeState] = useState<TreeMode>(loadMode);
   const [counts, setCounts] = useState<Record<string, Record<string, ObjectCounts>>>({});
   const [objs, setObjs] = useState<Record<string, ObjectList>>({});
   const [defView, setDefView] = useState<{ title: string; text: string } | null>(null);
-  const [pendingDrop, setPendingDrop] = useState<{
+  // 削除などの最終確認（ポリシーの判定を通った後に、許可でも必ず出す。okzMongo と同じ）
+  const [ask, setAsk] = useState<{
+    title: string;
+    message: string;
+    env: EnvironmentTier;
+    run: () => Promise<void>;
+  } | null>(null);
+  // チェックしたテーブル（DB ごと）。まとめて削除に使う
+  const [checked, setChecked] = useState<Record<string, Set<string>>>({});
+  const [tableMenu, setTableMenu] = useState<{
     conn: ConnectionConfig;
     db: string;
-    kind: string;
-    name: string;
+    table: string;
+    x: number;
+    y: number;
   } | null>(null);
 
   const setMode = (m: TreeMode) => {
@@ -243,19 +261,78 @@ export default function Sidebar({
     }
   }
 
+  // ポリシーで判定し（警告なら確認、禁止なら知らせる）、通ったら最終確認を出す
+  async function confirmThen(env: EnvironmentTier, op: OperationKey, message: string, run: () => Promise<void>) {
+    if (!(await guard({ env, op }))) return;
+    setAsk({ title: opLabel(op), message, env, run });
+  }
+
   // テーブル以外のオブジェクトを削除する。ポリシーの「オブジェクトの削除」で判定する
   function startDropObject(c: ConnectionConfig, db: string, kind: string, name: string) {
-    const level = policyLevel(c.environment, "dropObject");
-    if (level === "block") {
-      onNotice(tpl(dict.policy.blocked, { env: envLabel(c.environment), op: opLabel("dropObject") }), false);
-      return;
+    void confirmThen(c.environment, "dropObject", tpl(dict.sidebar.dropObjectMessage, { db, name }), () =>
+      runDropObject({ conn: c, db, kind, name }),
+    );
+  }
+
+  async function reloadTables(connId: string, db: string) {
+    try {
+      const list = await api.listTables(connId, db);
+      setTables((t) => ({ ...t, [dbKey(connId, db)]: list }));
+      setChecked((x) => {
+        const set = new Set([...(x[dbKey(connId, db)] ?? [])].filter((n) => list.includes(n)));
+        return { ...x, [dbKey(connId, db)]: set };
+      });
+    } catch (e) {
+      setError(connId, errorText(e));
     }
-    const target = { conn: c, db, kind, name };
-    if (level === "warn") {
-      setPendingDrop(target);
-      return;
-    }
-    void runDropObject(target);
+  }
+
+  const toggleChecked = (key: string, table: string) =>
+    setChecked((x) => {
+      const set = new Set(x[key] ?? []);
+      if (set.has(table)) set.delete(table);
+      else set.add(table);
+      return { ...x, [key]: set };
+    });
+
+  // テーブルを削除する（1 つでも、チェックした複数でも）。ポリシーの「テーブル削除」で判定し、確認は 1 回だけ
+  function startDropTables(c: ConnectionConfig, db: string, names: string[]) {
+    if (names.length === 0) return;
+    const message =
+      names.length === 1
+        ? tpl(dict.sidebar.dropTableMessage, { db, table: names[0] })
+        : tpl(dict.sidebar.bulkDropMessage, { db, count: names.length });
+    void confirmThen(c.environment, "dropTable", message, async () => {
+      const failed: string[] = [];
+      for (const name of names) {
+        try {
+          await api.dropTable(c.id, db, name);
+          onTableDropped({ connectionId: c.id, database: db, table: name });
+        } catch (e) {
+          failed.push(`${name}: ${errorText(e)}`);
+        }
+      }
+      await reloadTables(c.id, db);
+      if (failed.length > 0) {
+        onNotice(tpl(dict.sidebar.bulkDropFail, { count: failed.length, detail: failed.join(" / ") }), false);
+      } else if (names.length === 1) {
+        onNotice(tpl(dict.sidebar.dropTableDone, { db, table: names[0] }), true);
+      } else {
+        onNotice(tpl(dict.sidebar.bulkDropDone, { count: names.length }), true);
+      }
+    });
+  }
+
+  // テーブルの全行を削除する（TRUNCATE）。ポリシーの「TRUNCATE」で判定する
+  function startTruncate(c: ConnectionConfig, db: string, table: string) {
+    void confirmThen(c.environment, "truncateTable", tpl(dict.sidebar.truncateMessage, { db, table }), async () => {
+      try {
+        await api.truncateTable(c.id, db, table);
+        onNotice(tpl(dict.sidebar.truncateDone, { db, table }), true);
+      } catch (e) {
+        onNotice(errorText(e), false);
+      }
+    });
   }
 
   async function runDropObject(t: { conn: ConnectionConfig; db: string; kind: string; name: string }) {
@@ -289,17 +366,9 @@ export default function Sidebar({
   }
 
   // リストアはポリシーの「DB リストア」で判定する。禁止なら実行しない、警告なら確認を出す
-  function startRestore(c: ConnectionConfig, db: string) {
-    const level = policyLevel(c.environment, "restoreDatabase");
-    if (level === "block") {
-      onNotice(tpl(dict.policy.blocked, { env: envLabel(c.environment), op: opLabel("restoreDatabase") }), false);
-      return;
-    }
-    if (level === "warn") {
-      setPendingRestore({ conn: c, db });
-      return;
-    }
-    void runRestore(c, db);
+  async function startRestore(c: ConnectionConfig, db: string) {
+    const detail = tpl(dict.sidebar.restoreMessage, { db });
+    if (await guard({ env: c.environment, op: "restoreDatabase", detail })) await runRestore(c, db);
   }
 
   async function runRestore(c: ConnectionConfig, db: string) {
@@ -452,6 +521,7 @@ export default function Sidebar({
                   onClose={() => setConnMenu(null)}
                   items={[
                     { label: dict.sidebar.editConnection, onClick: () => onEdit(c) },
+                    { label: dict.sidebar.duplicateConnection, onClick: () => onDuplicate(c) },
                     { label: dict.sidebar.deleteConnection, onClick: () => setConfirmRemove(c), danger: true },
                   ]}
                 />
@@ -507,7 +577,7 @@ export default function Sidebar({
                         <button
                           onClick={(e) => {
                             e.stopPropagation();
-                            startRestore(c, db);
+                            void startRestore(c, db);
                           }}
                           style={{ ...iconBtn, opacity: 0.6 }}
                           title={dict.sidebar.restoreDbTitle}
@@ -525,6 +595,44 @@ export default function Sidebar({
                               onDrop={(kind, name) => startDropObject(c, db, kind, name)}
                             />
                           )}
+                          {(tables[key] ?? []).length > 0 &&
+                            (() => {
+                              const list = tables[key] ?? [];
+                              const sel = checked[key] ?? new Set<string>();
+                              const all = list.length > 0 && list.every((n) => sel.has(n));
+                              return (
+                                <div
+                                  style={{
+                                    display: "flex",
+                                    alignItems: "center",
+                                    gap: 6,
+                                    padding: "2px 6px",
+                                    fontSize: 12,
+                                    color: "var(--text-muted)",
+                                  }}
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={all}
+                                    ref={(el) => {
+                                      if (el) el.indeterminate = sel.size > 0 && !all;
+                                    }}
+                                    onChange={() =>
+                                      setChecked((x) => ({ ...x, [key]: new Set(all ? [] : list) }))
+                                    }
+                                  />
+                                  <span style={{ flex: 1 }}>{dict.sidebar.selectAll}</span>
+                                  {sel.size > 0 && (
+                                    <button
+                                      onClick={() => startDropTables(c, db, list.filter((n) => sel.has(n)))}
+                                      style={{ fontSize: 12, padding: "2px 8px", color: "var(--red)" }}
+                                    >
+                                      {tpl(dict.sidebar.bulkDropButton, { count: sel.size })}
+                                    </button>
+                                  )}
+                                </div>
+                              );
+                            })()}
                           {(tables[key] ?? []).map((t) => {
                             const isSel =
                               selection?.connectionId === c.id && selection.database === db && selection.table === t;
@@ -532,19 +640,48 @@ export default function Sidebar({
                               <div
                                 key={t}
                                 onClick={() => onSelect({ connectionId: c.id, database: db, table: t })}
+                                onContextMenu={(e) => {
+                                  e.preventDefault();
+                                  setTableMenu({ conn: c, db, table: t, x: e.clientX, y: e.clientY });
+                                }}
                                 style={{
+                                  display: "flex",
+                                  alignItems: "center",
                                   padding: "2px 6px",
                                   cursor: "pointer",
                                   borderRadius: 3,
-                                  fontSize: 12,
-                                  color: "var(--text)",
-                                  overflow: "hidden",
-                                  textOverflow: "ellipsis",
-                                  whiteSpace: "nowrap",
                                   background: isSel ? "var(--surface2)" : "transparent",
                                 }}
                               >
-                                {t}
+                                <input
+                                  type="checkbox"
+                                  checked={(checked[key] ?? new Set()).has(t)}
+                                  onChange={() => toggleChecked(key, t)}
+                                  onClick={(e) => e.stopPropagation()}
+                                  style={{ margin: "0 6px 0 0", flexShrink: 0 }}
+                                />
+                                <span
+                                  style={{
+                                    fontSize: 12,
+                                    color: "var(--text)",
+                                    flex: 1,
+                                    overflow: "hidden",
+                                    textOverflow: "ellipsis",
+                                    whiteSpace: "nowrap",
+                                  }}
+                                >
+                                  {t}
+                                </span>
+                                <button
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    startDropTables(c, db, [t]);
+                                  }}
+                                  style={{ fontSize: 12, padding: "2px 6px", color: "var(--text-muted)", background: "none", opacity: 0.5 }}
+                                  title={dict.sidebar.dropTableTitle}
+                                >
+                                  ✕
+                                </button>
                               </div>
                             );
                           })}
@@ -558,18 +695,38 @@ export default function Sidebar({
         })}
       </div>
 
-      {pendingDrop && (
+      {ask && (
         <ConfirmDialog
-          title={opLabel("dropObject")}
-          message={tpl(dict.sidebar.dropObjectMessage, { db: pendingDrop.db, name: pendingDrop.name })}
-          environment={pendingDrop.conn.environment}
+          title={ask.title}
+          message={ask.message}
+          environment={ask.env}
           danger
-          onCancel={() => setPendingDrop(null)}
+          onCancel={() => setAsk(null)}
           onConfirm={() => {
-            const t = pendingDrop;
-            setPendingDrop(null);
-            void runDropObject(t);
+            const run = ask.run;
+            setAsk(null);
+            void run();
           }}
+        />
+      )}
+
+      {tableMenu && (
+        <ContextMenu
+          x={tableMenu.x}
+          y={tableMenu.y}
+          onClose={() => setTableMenu(null)}
+          items={[
+            {
+              label: dict.sidebar.truncateMenu,
+              onClick: () => startTruncate(tableMenu.conn, tableMenu.db, tableMenu.table),
+              danger: true,
+            },
+            {
+              label: dict.sidebar.dropTableTitle,
+              onClick: () => startDropTables(tableMenu.conn, tableMenu.db, [tableMenu.table]),
+              danger: true,
+            },
+          ]}
         />
       )}
 
@@ -608,20 +765,6 @@ export default function Sidebar({
         </div>
       )}
 
-      {pendingRestore && (
-        <ConfirmDialog
-          title={dict.sidebar.restoreTitle}
-          message={tpl(dict.sidebar.restoreMessage, { db: pendingRestore.db })}
-          environment={pendingRestore.conn.environment}
-          danger
-          onCancel={() => setPendingRestore(null)}
-          onConfirm={() => {
-            const p = pendingRestore;
-            setPendingRestore(null);
-            void runRestore(p.conn, p.db);
-          }}
-        />
-      )}
 
       {confirmRemove && (
         <ConfirmDialog

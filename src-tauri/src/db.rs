@@ -612,6 +612,24 @@ fn where_clause(key: &BTreeMap<String, Option<String>>, binary: &[String]) -> (S
     (wh, key.values().cloned().collect())
 }
 
+/// テーブルを削除する（DROP TABLE）
+pub async fn drop_table(pool: &MySqlPool, database: &str, table: &str) -> Result<(), String> {
+    sqlx::query(&format!("DROP TABLE {}", target_of(database, table)))
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// テーブルの全行を削除する（TRUNCATE TABLE。定義は残る）
+pub async fn truncate_table(pool: &MySqlPool, database: &str, table: &str) -> Result<(), String> {
+    sqlx::query(&format!("TRUNCATE TABLE {}", target_of(database, table)))
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 /// 表示用の列式。長い値は長さだけを示し、短い値はそのまま返す（バイナリは base64 の文字列にする）
 fn display_expr(name: &str, ty: &str) -> String {
     let c = quote_ident(name);

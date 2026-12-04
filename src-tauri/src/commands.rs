@@ -223,6 +223,32 @@ pub async fn delete_row(
     Ok(n)
 }
 
+/// テーブルを削除する。ポリシーの「テーブル削除」で判定する
+#[tauri::command]
+pub async fn drop_table(
+    state: State<'_, AppState>,
+    connection_id: String,
+    database: String,
+    table: String,
+) -> Result<(), String> {
+    enforce(&state, &connection_id, Op::DropTable).await?;
+    let pool = get_pool(&state, &connection_id).await?;
+    db::drop_table(&pool, &database, &table).await
+}
+
+/// テーブルの全行を削除する。ポリシーの「TRUNCATE」で判定する
+#[tauri::command]
+pub async fn truncate_table(
+    state: State<'_, AppState>,
+    connection_id: String,
+    database: String,
+    table: String,
+) -> Result<(), String> {
+    enforce(&state, &connection_id, Op::TruncateTable).await?;
+    let pool = get_pool(&state, &connection_id).await?;
+    db::truncate_table(&pool, &database, &table).await
+}
+
 /// テーブルの全件を NDJSON ファイルへ書き出す（件数の上限なし）
 #[tauri::command]
 pub async fn export_table(
@@ -475,7 +501,10 @@ mod tests {
         for op in [Op::QueryDdl, Op::DropObject, Op::AccountChange, Op::ImportTable, Op::RestoreDatabase] {
             assert!(enforce(&prod, "c1", op).await.is_err(), "{}", op.key());
         }
-        assert!(enforce(&prod, "c1", Op::UpdateRow).await.is_ok());
+        // テーブル削除・TRUNCATE は okzMongo のコレクション削除と同じく本番でも警告（バックエンドは止めない）
+        for op in [Op::UpdateRow, Op::DropTable, Op::TruncateTable] {
+            assert!(enforce(&prod, "c1", op).await.is_ok(), "{}", op.key());
+        }
 
         let dev = state_with("development");
         assert!(enforce(&dev, "c1", Op::QueryDdl).await.is_ok());

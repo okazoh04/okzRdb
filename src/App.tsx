@@ -144,6 +144,16 @@ export default function App() {
     }
   }
 
+  // 接続を複製する（okzMongo と同じく、名前に「のコピー」を付けて新しい接続として保存する）
+  async function duplicateConnection(c: ConnectionConfig) {
+    try {
+      await api.saveConnection({ ...c, id: "", name: `${c.name}${t.sidebar.copySuffix}` });
+      await reload();
+    } catch (e) {
+      setNotice(errorText(e));
+    }
+  }
+
   // テーブルを開く。既に開いていれば切り替えるだけ
   const openTable = (s: Selection) => {
     const key = tabKey(s);
@@ -226,6 +236,8 @@ export default function App() {
               setSelection(s);
               if (s.table !== null) openTable(s);
             }}
+            onDuplicate={(c) => void duplicateConnection(c)}
+            onTableDropped={(s) => closeTab(tabKey(s))}
             onNotice={(text) => setNotice(text)}
           />
         </div>

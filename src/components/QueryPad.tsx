@@ -1,11 +1,10 @@
 import { useState } from "react";
 import { api, errorText } from "../api";
-import { envLabel, opLabel, policyLevel } from "../policy";
+import { opLabel } from "../policy";
 import { useI18n } from "../i18n";
-import type { OperationKey } from "../policy";
+import { useGuard } from "../PolicyGuard";
 import { sqlOperation } from "../lib/sqlOperation";
 import type { EnvironmentTier, QueryResult } from "../types";
-import ConfirmDialog from "./ConfirmDialog";
 import type { QueryLogEntry } from "./QueryLogPanel";
 
 type Props = {
@@ -31,7 +30,7 @@ export default function QueryPad({ connectionId, database, environment, initialQ
   const [shown, setShown] = useState<Shown>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-  const [pending, setPending] = useState<{ op: OperationKey; run: () => void } | null>(null);
+  const guard = useGuard();
 
   async function execute() {
     const sql = query.trim();
@@ -76,24 +75,15 @@ export default function QueryPad({ connectionId, database, environment, initialQ
   }
 
   // ポリシーで判定してから実行する。禁止は実行しない、警告は確認を出す
-  function run() {
+  async function run() {
     const sql = query.trim();
     if (!sql) return;
     const op = sqlOperation(sql);
-    if (op === null) {
-      void execute();
-      return;
+    if (op !== null) {
+      const detail = tpl(t.query.confirm, { db: database ?? "", op: opLabel(op) });
+      if (!(await guard({ env: environment, op, detail }))) return;
     }
-    const level = policyLevel(environment, op);
-    if (level === "block") {
-      setError(tpl(t.policy.blocked, { env: envLabel(environment), op: opLabel(op) }));
-      return;
-    }
-    if (level === "warn") {
-      setPending({ op, run: () => void execute() });
-      return;
-    }
-    void execute();
+    await execute();
   }
 
   return (
@@ -117,7 +107,7 @@ export default function QueryPad({ connectionId, database, environment, initialQ
           onKeyDown={(e) => {
             if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
               e.preventDefault();
-              run();
+              void run();
             }
           }}
           placeholder={t.query.placeholder}
@@ -136,7 +126,7 @@ export default function QueryPad({ connectionId, database, environment, initialQ
           }}
         />
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          <button className="primary" onClick={run} disabled={loading}>
+          <button className="primary" onClick={() => void run()} disabled={loading}>
             {loading ? "…" : t.common.run}
           </button>
           <button
@@ -237,20 +227,6 @@ export default function QueryPad({ connectionId, database, environment, initialQ
         )}
       </div>
 
-      {pending && (
-        <ConfirmDialog
-          title={opLabel(pending.op)}
-          message={tpl(t.query.confirm, { db: database, op: opLabel(pending.op) })}
-          environment={environment}
-          danger={pending.op === "queryDdl"}
-          onCancel={() => setPending(null)}
-          onConfirm={() => {
-            const r = pending.run;
-            setPending(null);
-            r();
-          }}
-        />
-      )}
     </div>
   );
 }

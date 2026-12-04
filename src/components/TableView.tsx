@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { api, errorText } from "../api";
 import { envLabel, opLabel, policyLevel } from "../policy";
+import { useGuard } from "../PolicyGuard";
 import { useI18n } from "../i18n";
 import type { OperationKey } from "../policy";
 import type { EnvironmentTier, RowRef, TablePage } from "../types";
@@ -26,13 +27,6 @@ type Editing =
   | { kind: "update"; rowIndex: number; row: CellValue[]; fields: Field[] }
   | null;
 
-type Pending = {
-  op: OperationKey;
-  message: string;
-  danger?: boolean;
-  run: () => Promise<void>;
-} | null;
-
 // テーブルの中身を 50 行ずつ表示し、表の中で行の追加・編集・削除を行う。
 // 書き込みは環境のポリシーで判定する：許可は即実行、警告は確認を出す、禁止は実行しない。
 // 親は接続・DB・テーブルごとに key を付けるため、テーブルを変えるとページは先頭に戻る
@@ -44,7 +38,7 @@ export default function TableView({ connectionId, environment, database, table }
   const [loading, setLoading] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
   const [editing, setEditing] = useState<Editing>(null);
-  const [pending, setPending] = useState<Pending>(null);
+  const guard = useGuard();
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const [busyText, setBusyText] = useState<string | null>(null);
   // インポートの確認（ファイルを選んだ後）。コミットの間隔はこの回だけ変えられる
@@ -75,24 +69,16 @@ export default function TableView({ connectionId, environment, database, table }
   const shownTo = page ? Math.min(offset + page.rows.length, total) : 0;
   const keyCols = page ? keyColumns(page.rowKey) : [];
 
-  // ポリシーを確認する。禁止なら理由を出して false を返す
-  function allowed(op: OperationKey): boolean {
-    const level = policyLevel(environment, op);
-    if (level === "block") {
-      setNotice({ ok: false, text: tpl(t.policy.blocked, { env: envLabel(environment), op: opLabel(op) }) });
-      return false;
-    }
+  // 編集を始める前に、禁止なら知らせて止める（警告の確認は保存のときに出す）
+  function blocked(op: OperationKey): boolean {
+    if (policyLevel(environment, op) !== "block") return false;
+    void guard({ env: environment, op });
     return true;
   }
 
-  // 書き込みを実行する。警告なら確認を挟む
-  function guarded(op: OperationKey, message: string, run: () => Promise<void>, danger = false) {
-    if (!allowed(op)) return;
-    if (policyLevel(environment, op) === "warn") {
-      setPending({ op, message, danger, run });
-    } else {
-      void run();
-    }
+  // 書き込みを実行する。ポリシーで判定し（警告なら確認、禁止なら知らせる）、通れば実行する
+  async function guarded(op: OperationKey, detail: string, run: () => Promise<void>) {
+    if (await guard({ env: environment, op, detail })) await run();
   }
 
   // 成功したら編集を閉じて表を読み直す。失敗したら入力を残す（入れた内容を失わないように）
@@ -122,13 +108,13 @@ export default function TableView({ connectionId, environment, database, table }
   }
 
   function startInsert() {
-    if (!page || !allowed("insertRow")) return;
+    if (!page || blocked("insertRow")) return;
     setNotice(null);
     setEditing({ kind: "insert", fields: initFields(page.columns, null) });
   }
 
   function startUpdate(rowIndex: number, row: CellValue[]) {
-    if (!page || !allowed("updateRow")) return;
+    if (!page || blocked("updateRow")) return;
     setNotice(null);
     setEditing({ kind: "update", rowIndex, row, fields: initFields(page.columns, row) });
   }
@@ -149,7 +135,7 @@ export default function TableView({ connectionId, environment, database, table }
         setNotice({ ok: false, text: t.errors.noInputColumns });
         return;
       }
-      guarded("insertRow", tpl(t.table.insertConfirm, { db: database, table }), () =>
+      void guarded("insertRow", tpl(t.table.insertConfirm, { db: database, table }), () =>
         write(t.table.insertDone, () => api.insertRow(connectionId, database, table, values)),
       );
       return;
@@ -160,7 +146,7 @@ export default function TableView({ connectionId, environment, database, table }
       return;
     }
     const ref = rowRefOf(editing.rowIndex, editing.row);
-    guarded("updateRow", tpl(t.table.updateConfirm, { db: database, table }), () =>
+    void guarded("updateRow", tpl(t.table.updateConfirm, { db: database, table }), () =>
       write(t.table.updateDone, () => api.updateRow(connectionId, database, table, ref, values)),
     );
   }
@@ -173,11 +159,8 @@ export default function TableView({ connectionId, environment, database, table }
         : Object.entries(ref.values)
             .map(([k, v]) => `${k} = ${v ?? "NULL"}`)
             .join(", ");
-    guarded(
-      "deleteRow",
-      tpl(t.table.deleteConfirm, { db: database, table, key: keyText }),
-      () => write(t.table.deleteDone, () => api.deleteRow(connectionId, database, table, ref)),
-      true,
+    void guarded("deleteRow", tpl(t.table.deleteConfirm, { db: database, table, key: keyText }), () =>
+      write(t.table.deleteDone, () => api.deleteRow(connectionId, database, table, ref)),
     );
   }
 
@@ -203,7 +186,8 @@ export default function TableView({ connectionId, environment, database, table }
   // 全件インポート（既存の行は残し、NDJSON の行を追加する）。ポリシーの「インポート」で判定する。
   // ファイルを選んだ後に必ず確認を出し（警告の確認も兼ねる）、コミットの間隔をこの回だけ変えられるようにする
   async function importTable() {
-    if (!allowed("importTable")) return;
+    if (!(await guard({ env: environment, op: "importTable", detail: tpl(t.table.importConfirm, { db: database, table }) })))
+      return;
     const picked = await open({
       multiple: false,
       filters: [{ name: "NDJSON", extensions: ["ndjson", "jsonl"] }],
@@ -438,20 +422,6 @@ export default function TableView({ connectionId, environment, database, table }
         </ConfirmDialog>
       )}
 
-      {pending && (
-        <ConfirmDialog
-          title={opLabel(pending.op)}
-          message={pending.message}
-          environment={environment}
-          danger={pending.danger}
-          onCancel={() => setPending(null)}
-          onConfirm={() => {
-            const run = pending.run;
-            setPending(null);
-            void run();
-          }}
-        />
-      )}
     </div>
   );
 }
