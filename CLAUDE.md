@@ -93,7 +93,7 @@ React UI
 - ユーザー: `list_users` / `show_grants` / `create_user` / `drop_user` / `grant_privileges` / `revoke_privileges`
 - ポリシー: `get_policy` / `set_policy`
 
-**SSH の扱い**: `ConnectionConfig.ssh` が `Some` ならトンネル経由。`connect` で初めて見たホストキーを接続設定に記録する。記録済みと違えば `HOST_KEY_CHANGED` で接続を拒否する。ホストキーのリセットはフォームの「リセット」で行う。SSH エージェント認証は未対応（鍵ファイルかパスワード）。
+**SSH の扱い**: `ConnectionConfig.ssh` が `Some` ならトンネル経由。`connect` で初めて見たホストキーを接続設定に記録する。記録済みと違えば `HOST_KEY_CHANGED` で接続を拒否する。ホストキーのリセットはフォームの「リセット」で行う。認証は鍵ファイル → パスワード → SSH エージェント（`SSH_AUTH_SOCK`）の順（okzMongo と同じ順番。v0.19.0）。エージェントは鍵を順に試し、秘密鍵はエージェントの外に出さない（署名だけを頼む）。`live_ssh_agent` がテスト用の ssh-agent を起動して確かめる。
 
 **保存先**: `app_data_dir()`（Linux では `~/.local/share/info.okazoh.okzrdb/`）に `connections.json` と `key.bin`。鍵を失うと保存済みパスワードは復号できない。`key.bin` が壊れている場合は作り直さず起動を止める。
 
@@ -197,7 +197,7 @@ Linux デスクトップ（Tauri）の共通ルールに従う。`~/.claude/CLAU
 
 ### バージョニング
 
-`major.minor.patch`。不具合修正・内部整理は patch、小規模な機能追加は minor、大規模な改訂は major。`package.json`・`src-tauri/Cargo.toml`・`src-tauri/tauri.conf.json` の 3 か所を揃えて上げる。現在は `0.18.0`（警告・禁止のダイアログを okzMongo とそろえ、テーブルの削除・TRUNCATE・接続の複製を足した）。
+`major.minor.patch`。不具合修正・内部整理は patch、小規模な機能追加は minor、大規模な改訂は major。`package.json`・`src-tauri/Cargo.toml`・`src-tauri/tauri.conf.json` の 3 か所を揃えて上げる。現在は `0.19.0`（SSH エージェント認証を足した）。
 
 ### Git
 
@@ -215,7 +215,7 @@ Linux デスクトップ（Tauri）の共通ルールに従う。`~/.claude/CLAU
 - Tauri / React / TypeScript の土台、ビルド・インストールスクリプト
 - MariaDB 接続（sqlx）、一覧取得、SQL 実行、セル値の JSON 化
 - 接続の追加・編集・削除、テスト接続、`connections.json` への保存（パスワードは AES-256-GCM で暗号化）
-- SSH トンネル経由の接続（鍵ファイル・パスワード、ホストキーの TOFU）
+- SSH トンネル経由の接続（鍵ファイル・パスワード・SSH エージェント、ホストキーの TOFU）
 - テーブルの中身の表示（50 行ずつ、前後のページ送り。`fetch_table_page` は `SHOW COLUMNS` で列名を取り、0 件でも見出しを出す）
 - 行の追加・編集・削除。編集は表の中で行う（✎ でその行のセルが入力欄になり、✔ か Enter で保存、✕ か Esc で取り消し）。追加は表の先頭に入力行を出す。行は主キーで特定する。判定は `TableView.tsx` の `guarded()`。変更の計算は `lib/rowDraft.ts`
 - テーブルの全件エクスポート・インポート（NDJSON。`transfer.rs`。件数の上限なし。インポートはポリシーの「インポート」で判定）
@@ -230,5 +230,4 @@ Linux デスクトップ（Tauri）の共通ルールに従う。`~/.claude/CLAU
 **まだのこと（優先順）**
 1. 実際の MariaDB での動作確認。バックエンドの DB 処理と SSH トンネル（パスワード・鍵・TOFU・大きなデータの中継）は v0.15.2 で MariaDB 11.8 に当てて確認した（`live_tests.rs`）。残りは画面からの操作（`cargo tauri dev` で人が触って確かめる）
 2. 多言語の実機での表示確認（特に RTL のアラビア語、長い訳語で崩れないか）
-3. SSH エージェント認証
-4. オブジェクト（ビュー・ルーチンなど）の作成・変更（SQL エディタで行う方針）
+3. オブジェクト（ビュー・ルーチンなど）の作成・変更（SQL エディタで行う方針）

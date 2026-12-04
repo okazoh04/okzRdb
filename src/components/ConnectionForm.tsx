@@ -74,7 +74,6 @@ export default function ConnectionForm({ initial, onSaved, onClose }: Props) {
       if (!ssh.host.trim()) return t.conn.valSshHost;
       if (!Number.isInteger(ssh.port) || ssh.port < 1 || ssh.port > 65535) return t.conn.valSshPort;
       if (!ssh.username.trim()) return t.conn.valSshUser;
-      if (!ssh.password && !ssh.keyFile.trim()) return t.conn.valSshAuth;
     }
     return null;
   }
@@ -225,6 +224,7 @@ export default function ConnectionForm({ initial, onSaved, onClose }: Props) {
                   style={{ width: "100%" }}
                 />
               </Field>
+              <div className="field-hint">{t.conn.sshAuthHint}</div>
               <Field label={t.conn.hostKey}>
                 <div className="field-inline">
                   <span className="fingerprint">

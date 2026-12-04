@@ -531,8 +531,7 @@ async fn live_ssh_password_and_tofu() {
     // パスワードの誤り・認証情報なし
     let wrong = ssh_config("wrong", "", None).unwrap();
     assert!(crate::ssh::open_route(&wrong).await.is_err());
-    let none = ssh_config("", "", None).unwrap();
-    assert!(crate::ssh::open_route(&none).await.is_err());
+    // 鍵ファイルもパスワードも空のとき（SSH エージェント）は live_ssh_agent で確かめる
 }
 
 #[tokio::test]
@@ -655,4 +654,49 @@ async fn live_row_key_without_primary() {
     assert!(db::delete_row(&pool, &d, "h", &by_key(&[("n", Some("7"))])).await.is_err());
     let r = run(&pool, Some(&d), "SELECT COUNT(*) FROM h").await;
     assert_eq!(r.rows[0][0], json!(2));
+}
+
+/// 鍵ファイルもパスワードも空なら SSH エージェントを使う。テスト専用のエージェントを起動して確かめる。
+/// SSH_AUTH_SOCK を書き換えるので、エージェントを使うテストはこれ 1 つにする
+#[tokio::test]
+async fn live_ssh_agent() {
+    use std::process::Command;
+    let Some(cfg) = ssh_config("", "", None) else { return };
+    let dir = PathBuf::from("/tmp").join(format!("okzrdb-agent-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let sock = dir.join("sock");
+    let out = Command::new("ssh-agent").arg("-s").arg("-a").arg(&sock).output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    let pid = text
+        .split("SSH_AGENT_PID=")
+        .nth(1)
+        .and_then(|r| r.split(';').next())
+        .expect("ssh-agent の PID が読めない")
+        .to_string();
+
+    // SAFETY 相当：環境変数を変えるのはこのテストだけ
+    std::env::set_var("SSH_AUTH_SOCK", &sock);
+
+    // 鍵の無いエージェント
+    let err = crate::ssh::open_route(&cfg).await.err().unwrap();
+    assert!(err.contains("sshAgentNoKeys"), "{err}");
+
+    // テスト用の鍵を入れると、それで認証できる（秘密鍵はエージェントの中だけ）
+    let added = Command::new("ssh-add").arg(test_key()).env("SSH_AUTH_SOCK", &sock).output().unwrap();
+    assert!(added.status.success(), "{}", String::from_utf8_lossy(&added.stderr));
+    let (host, port, tunnel) = crate::ssh::open_route(&cfg).await.unwrap();
+    assert!(tunnel.is_some());
+    assert!(db::test_connection(&cfg, &host, port).await.unwrap().contains("MariaDB"));
+
+    // 別のユーザーでは、エージェントの鍵が受け付けられず失敗する
+    let mut other = cfg.clone();
+    other.ssh.as_mut().unwrap().username = "nobody".into();
+    assert!(crate::ssh::open_route(&other).await.is_err());
+
+    // エージェントが無い
+    let _ = Command::new("kill").arg(&pid).status();
+    std::env::set_var("SSH_AUTH_SOCK", dir.join("missing"));
+    let err = crate::ssh::open_route(&cfg).await.err().unwrap();
+    assert!(err.contains("sshAgentUnavailable"), "{err}");
+    let _ = std::fs::remove_dir_all(dir);
 }

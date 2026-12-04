@@ -130,7 +130,8 @@ async fn start(ssh: &SshConfig, remote_host: &str, remote_port: u16) -> Result<T
         .map_err(|_| crate::errcode::coded("passwordTimeout", &[]))?
         .map_err(|e| crate::errcode::coded("passwordFailed", &[&e.to_string()]))?
     } else {
-        return Err(crate::errcode::coded("sshNeedAuth", &[]));
+        // 鍵ファイルもパスワードも無ければ SSH エージェント（okzMongo と同じ順番）
+        agent_auth(&mut handle, &ssh.username).await?
     };
 
     if !authenticated {
@@ -176,6 +177,32 @@ async fn start(ssh: &SshConfig, remote_host: &str, remote_port: u16) -> Result<T
         host_key_fingerprint,
         accept_task: accept_task.abort_handle(),
     })
+}
+
+/// SSH エージェント（環境変数 SSH_AUTH_SOCK のソケット）にある鍵を順に試す。
+/// 秘密鍵はエージェントの外に出ず、署名だけをエージェントに頼む
+async fn agent_auth(handle: &mut client::Handle<HostKeyCheck>, username: &str) -> Result<bool, String> {
+    let mut agent = russh_keys::agent::client::AgentClient::connect_env()
+        .await
+        .map_err(|e| crate::errcode::coded("sshAgentUnavailable", &[&e.to_string()]))?;
+    let keys = timeout(STEP_TIMEOUT, agent.request_identities())
+        .await
+        .map_err(|_| crate::errcode::coded("sshAgentTimeout", &[]))?
+        .map_err(|e| crate::errcode::coded("sshAgentUnavailable", &[&e.to_string()]))?;
+    if keys.is_empty() {
+        return Err(crate::errcode::coded("sshAgentNoKeys", &[]));
+    }
+    for key in keys {
+        let (back, result) = timeout(STEP_TIMEOUT, handle.authenticate_future(username, key, agent))
+            .await
+            .map_err(|_| crate::errcode::coded("sshAgentTimeout", &[]))?;
+        agent = back;
+        // 署名に失敗した鍵（エージェントでロック中など）は飛ばして次を試す
+        if let Ok(true) = result {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// TCP ストリームと SSH チャンネルの双方向プロキシ
