@@ -267,7 +267,7 @@ async fn live_export_import() {
     assert_eq!(r.rows, 2600);
 
     run(&pool, Some(&d), "CREATE TABLE copy LIKE types").await;
-    let r = transfer::import_table(&pool, &d, "copy", &file).await.unwrap();
+    let r = transfer::import_table(&pool, &d, "copy", &file, Some(1000)).await.unwrap();
     assert_eq!(r.rows, 2600);
 
     // 元と写しが同じ内容（全列）
@@ -282,13 +282,29 @@ async fn live_export_import() {
     let b = run(&pool, Some(&d), "SELECT * FROM copy WHERE id = 1").await;
     assert_eq!(a.rows, b.rows);
 
-    // 途中で失敗したら全体が戻る（1 トランザクション）
+    // 途中で失敗したとき：0（分けない）なら全体が戻る
     let bad = tmp("bad.ndjson");
-    std::fs::write(&bad, "{\"id\": 1, \"vc\": \"a\"}\n{\"id\": 2}\n").unwrap();
+    let mut lines: String = (1..=25).map(|i| format!("{{\"id\": {i}, \"vc\": \"a\"}}\n")).collect();
+    lines.push_str("{\"id\": 26}\n");
+    std::fs::write(&bad, lines).unwrap();
     run(&pool, Some(&d), "CREATE TABLE empty LIKE types").await;
-    assert!(transfer::import_table(&pool, &d, "empty", &bad).await.is_err());
+    let err = transfer::import_table(&pool, &d, "empty", &bad, Some(0)).await.unwrap_err();
+    assert!(err.contains("columnMismatch") && !err.contains("importPartial"), "{err}");
     let n = run(&pool, Some(&d), "SELECT COUNT(*) FROM empty").await;
     assert_eq!(n.rows[0][0], json!(0));
+    // 10 行ごとにコミットするなら、20 行までは残り、残りは戻る。コミット済みの数と原因を返す
+    let err = transfer::import_table(&pool, &d, "empty", &bad, Some(10)).await.unwrap_err();
+    assert!(err.starts_with("@@importPartial\u{1f}20\u{1e}@@columnMismatch"), "{err:?}");
+    let n = run(&pool, Some(&d), "SELECT COUNT(*) FROM empty").await;
+    assert_eq!(n.rows[0][0], json!(20));
+    // ちょうど割り切れる件数でも全件入る
+    run(&pool, Some(&d), "TRUNCATE empty").await;
+    let good = tmp("good.ndjson");
+    std::fs::write(&good, (1..=30).map(|i| format!("{{\"id\": {i}}}\n")).collect::<String>()).unwrap();
+    assert_eq!(transfer::import_table(&pool, &d, "empty", &good, Some(10)).await.unwrap().rows, 30);
+    let n = run(&pool, Some(&d), "SELECT COUNT(*) FROM empty").await;
+    assert_eq!(n.rows[0][0], json!(30));
+    let _ = std::fs::remove_file(good);
 
     let _ = std::fs::remove_file(file);
     let _ = std::fs::remove_file(bad);
@@ -441,7 +457,7 @@ async fn live_binary_collation_text() {
     let text = std::fs::read_to_string(&file).unwrap();
     assert!(text.contains("\"vb\":\"Ab\"") && text.contains("\"ctl\":{\"$binary\":\"QQBC\"}"), "{text}");
     run(&pool, Some(&d), "CREATE TABLE q LIKE p").await;
-    transfer::import_table(&pool, &d, "q", &file).await.unwrap();
+    transfer::import_table(&pool, &d, "q", &file, None).await.unwrap();
     let diff = run(&pool, Some(&d), "SELECT COUNT(*) FROM (SELECT * FROM p EXCEPT SELECT * FROM q) x").await;
     assert_eq!(diff.rows[0][0], json!(0));
     let _ = std::fs::remove_file(file);
@@ -529,7 +545,7 @@ async fn live_ssh_key_and_traffic() {
     let file = tmp("ssh-big.ndjson");
     transfer::export_table(&pool, d, "big", &file).await.unwrap();
     run(&pool, Some(d), "CREATE TABLE copy LIKE big").await;
-    transfer::import_table(&pool, d, "copy", &file).await.unwrap();
+    transfer::import_table(&pool, d, "copy", &file, None).await.unwrap();
     let r = run(&pool, Some(d), "SELECT MD5(GROUP_CONCAT(MD5(body) ORDER BY id)) FROM copy").await;
     assert_eq!(r.rows[0][0], checksum);
     let _ = std::fs::remove_file(file);

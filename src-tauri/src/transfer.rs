@@ -13,7 +13,7 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 use sqlx::mysql::MySqlArguments;
 use sqlx::query::Query;
-use sqlx::{Column, MySql, MySqlConnection, MySqlPool, Row, Transaction, TypeInfo};
+use sqlx::{Column, MySql, MySqlConnection, MySqlPool, Row, TypeInfo};
 
 use crate::db::{bytes_as_text, decode_cell, quote_ident};
 
@@ -129,7 +129,7 @@ fn value_bytes(v: &Value) -> usize {
 }
 
 async fn flush(
-    tx: &mut Transaction<'_, MySql>,
+    conn: &mut MySqlConnection,
     target_sql: &str,
     cols: &[String],
     rows: &[Map<String, Value>],
@@ -144,16 +144,26 @@ async fn flush(
             q = bind_json(q, row.get(c).unwrap_or(&Value::Null));
         }
     }
-    let r = q.execute(&mut **tx).await.map_err(es)?;
+    let r = q.execute(&mut *conn).await.map_err(es)?;
     Ok(r.rows_affected())
 }
 
-/// NDJSON を読んで INSERT する。全行の列名が同じであることを確かめる
+/// 途中でコミットするときの状態。every 行ごとに COMMIT して、次のトランザクションを始める
+struct Commits {
+    every: u64,
+    /// コミット済みの行数（途中で失敗したときに、どこまで入ったかを伝える）
+    committed: u64,
+    pending: u64,
+}
+
+/// NDJSON を読んで INSERT する。全行の列名が同じであることを確かめる。
+/// commits が None なら、呼び出し側のトランザクションの中で入れるだけ（コミットしない）
 async fn import_lines<R: BufRead>(
-    tx: &mut Transaction<'_, MySql>,
+    conn: &mut MySqlConnection,
     database: &str,
     table: &str,
     reader: R,
+    mut commits: Option<&mut Commits>,
 ) -> Result<u64, String> {
     let dest = target(database, table);
     let mut cols: Option<Vec<String>> = None;
@@ -164,7 +174,7 @@ async fn import_lines<R: BufRead>(
     // 1 回の INSERT はサーバーの max_allowed_packet を超えられない。大きな BLOB の行が続いても
     // 超えないよう、その半分を目安にまとめる（1 行だけで超える場合は DB のエラーになる）
     let max_packet: u64 = sqlx::query_scalar("SELECT @@max_allowed_packet")
-        .fetch_one(&mut **tx)
+        .fetch_one(&mut *conn)
         .await
         .map_err(es)?;
     let byte_budget = (max_packet / 2) as usize;
@@ -194,15 +204,21 @@ async fn import_lines<R: BufRead>(
 
         let row_bytes: usize = obj.values().map(value_bytes).sum();
         if !batch.is_empty() && batch_bytes + row_bytes > byte_budget {
-            inserted += flush(tx, &dest, &names, &batch).await?;
+            inserted += flush(conn, &dest, &names, &batch).await?;
+            commit_if_due(conn, &mut commits, batch.len() as u64).await?;
             batch.clear();
             batch_bytes = 0;
         }
         batch.push(obj);
         batch_bytes += row_bytes;
-        let limit = (MAX_PLACEHOLDERS / names.len().max(1)).clamp(1, MAX_BATCH_ROWS);
+        // 途中でコミットするなら、コミットの区切りを越えてまとめない
+        let mut limit = (MAX_PLACEHOLDERS / names.len().max(1)).clamp(1, MAX_BATCH_ROWS);
+        if let Some(c) = commits.as_deref() {
+            limit = limit.min((c.every - c.pending).clamp(1, usize::MAX as u64) as usize);
+        }
         if batch.len() >= limit {
-            inserted += flush(tx, &dest, &names, &batch).await?;
+            inserted += flush(conn, &dest, &names, &batch).await?;
+            commit_if_due(conn, &mut commits, batch.len() as u64).await?;
             batch.clear();
             batch_bytes = 0;
         }
@@ -210,10 +226,26 @@ async fn import_lines<R: BufRead>(
 
     if let Some(names) = &cols {
         if !batch.is_empty() {
-            inserted += flush(tx, &dest, names, &batch).await?;
+            inserted += flush(conn, &dest, names, &batch).await?;
+            if let Some(c) = commits.as_deref_mut() {
+                c.pending += batch.len() as u64;
+            }
         }
     }
     Ok(inserted)
+}
+
+/// 入れた行を数え、区切りに達していればコミットして次のトランザクションを始める
+async fn commit_if_due(conn: &mut MySqlConnection, commits: &mut Option<&mut Commits>, rows: u64) -> Result<(), String> {
+    let Some(c) = commits.as_deref_mut() else { return Ok(()) };
+    c.pending += rows;
+    if c.pending >= c.every {
+        sqlx::query("COMMIT").execute(&mut *conn).await.map_err(es)?;
+        c.committed += c.pending;
+        c.pending = 0;
+        sqlx::query("START TRANSACTION").execute(&mut *conn).await.map_err(es)?;
+    }
+    Ok(())
 }
 
 /// テーブルを 1 ファイル（NDJSON）に全件書き出す
@@ -231,18 +263,43 @@ pub async fn export_table(
     Ok(TransferResult { tables: 1, rows })
 }
 
-/// NDJSON ファイルを既存のテーブルへ全件挿入する（トランザクションで一括）
+/// NDJSON ファイルを既存のテーブルへ全件挿入する。
+/// commit_every 行ごとにコミットする（None か 0 なら全体を 1 つのトランザクションにする）。
+/// 途中で失敗したら、最後のコミットより後だけが戻る。コミット済みの行があれば、その数をエラーに含める
 pub async fn import_table(
     pool: &MySqlPool,
     database: &str,
     table: &str,
     path: &Path,
+    commit_every: Option<u64>,
 ) -> Result<TransferResult, String> {
     let file = File::open(path).map_err(es)?;
-    let mut tx = pool.begin().await.map_err(es)?;
-    let rows = import_lines(&mut tx, database, table, BufReader::new(file)).await?;
-    tx.commit().await.map_err(es)?;
-    Ok(TransferResult { tables: 1, rows })
+    let every = commit_every.filter(|n| *n > 0).unwrap_or(u64::MAX);
+    let mut commits = Commits { every, committed: 0, pending: 0 };
+
+    // トランザクションを自分で区切るので、使った接続はプールに戻さず閉じる（途中の状態を残さない）
+    let mut conn = pool.acquire().await.map_err(es)?.detach();
+    let result = async {
+        sqlx::query("START TRANSACTION").execute(&mut conn).await.map_err(es)?;
+        let rows = import_lines(&mut conn, database, table, BufReader::new(file), Some(&mut commits)).await?;
+        sqlx::query("COMMIT").execute(&mut conn).await.map_err(es)?;
+        Ok::<u64, String>(rows)
+    }
+    .await;
+    if result.is_err() {
+        let _ = sqlx::query("ROLLBACK").execute(&mut conn).await;
+    }
+    let _ = sqlx::Connection::close(conn).await;
+
+    match result {
+        Ok(rows) => Ok(TransferResult { tables: 1, rows }),
+        Err(e) if commits.committed > 0 => Err(crate::errcode::coded_with_cause(
+            "importPartial",
+            &[&commits.committed.to_string()],
+            &e,
+        )),
+        Err(e) => Err(e),
+    }
 }
 
 /// DB のテーブルを ZIP にまとめて書き出す（テーブル定義とデータ。ビューは対象外）
@@ -354,7 +411,7 @@ async fn restore_on<R: Read + std::io::Seek>(
     for name in names.iter().filter(|n| n.starts_with("data/") && n.ends_with(".ndjson")) {
         let table = name.trim_start_matches("data/").trim_end_matches(".ndjson").to_string();
         let entry = archive.by_name(name).map_err(es)?;
-        rows += import_lines(&mut tx, database, &table, BufReader::new(entry)).await?;
+        rows += import_lines(&mut tx, database, &table, BufReader::new(entry), None).await?;
     }
 
     sqlx::query("SET FOREIGN_KEY_CHECKS = 1")

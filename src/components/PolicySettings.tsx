@@ -11,6 +11,7 @@ import {
   savePolicy,
 } from "../policy";
 import { useI18n } from "../i18n";
+import { loadImportCommitRows, parseCommitRows, saveImportCommitRows } from "../lib/settings";
 import type { OperationKey, PermissionLevel, PolicyMatrix } from "../policy";
 import type { EnvironmentTier } from "../types";
 
@@ -20,19 +21,23 @@ const LEVEL_COLOR: Record<PermissionLevel, string> = {
   block: "var(--red)",
 };
 
-// 環境 × 操作の権限を変える画面（okzMongo のポリシー設定と同じ作り）
+// 設定画面。環境 × 操作の権限（okzMongo のポリシー設定と同じ作り）と、インポートの設定を変える
 export default function PolicySettings({ onClose }: { onClose: () => void }) {
   const { t } = useI18n();
   const [draft, setDraft] = useState<PolicyMatrix>(() => currentPolicy());
+  const [commitRows, setCommitRows] = useState(() => String(loadImportCommitRows()));
   const [error, setError] = useState<string | null>(null);
+  const commitRowsValue = parseCommitRows(commitRows);
 
   const setCell = (env: EnvironmentTier, op: OperationKey, level: PermissionLevel) =>
     setDraft((prev) => ({ ...prev, [env]: { ...prev[env], [op]: level } }));
 
   // 保存はバックエンドへ。以後の判定（禁止）はそちらで行う
   const handleSave = async () => {
+    if (commitRowsValue === null) return;
     try {
       await savePolicy(draft);
+      saveImportCommitRows(commitRowsValue);
       onClose();
     } catch (e) {
       setError(typeof e === "string" ? e : String(e));
@@ -45,11 +50,12 @@ export default function PolicySettings({ onClose }: { onClose: () => void }) {
     <div className="modal-overlay" onClick={onClose}>
       <div className="modal wide" onClick={(e) => e.stopPropagation()}>
         <div className="modal-head">
-          <span className="modal-title">{t.policy.title}</span>
+          <span className="modal-title">{t.settings.title}</span>
           <button onClick={onClose} style={{ fontSize: 12, padding: "4px 9px" }}>
             ✕
           </button>
         </div>
+        <div className="form-section-title">{t.policy.title}</div>
         <div style={{ color: "var(--text-muted)", fontSize: 11, marginBottom: 12 }}>
           {t.policy.hint}
         </div>
@@ -89,11 +95,26 @@ export default function PolicySettings({ onClose }: { onClose: () => void }) {
           </tbody>
         </table>
 
+        <div className="form-section-title" style={{ marginTop: 16 }}>
+          {t.settings.importSection}
+        </div>
+        <div className="field">
+          <span className="field-label">{t.settings.commitRows}</span>
+          <input
+            value={commitRows}
+            inputMode="numeric"
+            onChange={(e) => setCommitRows(e.target.value)}
+            style={{ width: 120 }}
+          />
+        </div>
+        <div className="field-hint">{t.settings.commitRowsHint}</div>
+        {commitRowsValue === null && <div className="form-error">{t.settings.commitRowsInvalid}</div>}
+
         {error && <div className="form-error">{error}</div>}
         <div className="modal-actions">
           <span className="spacer" />
           <button onClick={onClose}>{t.common.cancel}</button>
-          <button className="primary" onClick={handleSave}>
+          <button className="primary" onClick={handleSave} disabled={commitRowsValue === null}>
             {t.common.save}
           </button>
         </div>

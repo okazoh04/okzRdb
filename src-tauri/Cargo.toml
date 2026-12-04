@@ -1,6 +1,6 @@
 [package]
 name = "okzrdb"
-version = "0.16.0"
+version = "0.17.0"
 description = "MariaDB GUI Client"
 authors = ["Trievo"]
 license = "MIT"

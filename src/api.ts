@@ -31,8 +31,9 @@ export const api = {
     invoke<number>("delete_row", { connectionId, database, table, row }),
   exportTable: (connectionId: string, database: string, table: string, path: string) =>
     invoke<TransferResult>("export_table", { connectionId, database, table, path }),
-  importTable: (connectionId: string, database: string, table: string, path: string) =>
-    invoke<TransferResult>("import_table", { connectionId, database, table, path }),
+  /** commitEvery 行ごとにコミットする（0 なら全体を 1 つのトランザクション） */
+  importTable: (connectionId: string, database: string, table: string, path: string, commitEvery: number) =>
+    invoke<TransferResult>("import_table", { connectionId, database, table, path, commitEvery }),
   dumpDatabase: (connectionId: string, database: string, path: string) =>
     invoke<TransferResult>("dump_database", { connectionId, database, path }),
   restoreDatabase: (connectionId: string, database: string, path: string) =>
@@ -75,6 +76,11 @@ export const api = {
  */
 export function translateError(raw: string): string {
   if (!raw.startsWith("@@")) return raw;
+  // 原因のエラーは U+001E の後ろに付く。先に訳して、最後の引数として埋め込む
+  const causeAt = raw.indexOf("\u001e");
+  if (causeAt >= 0) {
+    raw = `${raw.slice(0, causeAt)}\u001f${translateError(raw.slice(causeAt + 1))}`;
+  }
   // Rust 側は引数を U+001F（単位区切り）でつないで返す
   const [key, ...rest] = raw.slice(2).split("\u001f");
   const dict = t();

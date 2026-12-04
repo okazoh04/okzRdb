@@ -9,6 +9,7 @@ import { keyColumns } from "../types";
 import { collectChanges, initFields, isTruncated } from "../lib/rowDraft";
 import type { CellValue, Field } from "../lib/rowDraft";
 import ConfirmDialog from "./ConfirmDialog";
+import { loadImportCommitRows, parseCommitRows } from "../lib/settings";
 
 const PAGE_SIZE = 50;
 
@@ -46,6 +47,8 @@ export default function TableView({ connectionId, environment, database, table }
   const [pending, setPending] = useState<Pending>(null);
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const [busyText, setBusyText] = useState<string | null>(null);
+  // インポートの確認（ファイルを選んだ後）。コミットの間隔はこの回だけ変えられる
+  const [importAsk, setImportAsk] = useState<{ path: string; commitRows: string } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -197,30 +200,32 @@ export default function TableView({ connectionId, environment, database, table }
     }
   }
 
-  // 全件インポート（既存の行は残し、NDJSON の行を追加する）。ポリシーの「インポート」で判定する
-  function importTable() {
-    guarded(
-      "importTable",
-      tpl(t.table.importConfirm, { db: database, table }),
-      async () => {
-        const picked = await open({
-          multiple: false,
-          filters: [{ name: "NDJSON", extensions: ["ndjson", "jsonl"] }],
-        });
-        if (typeof picked !== "string") return;
-        setBusyText(t.table.importing);
-        setNotice(null);
-        try {
-          const r = await api.importTable(connectionId, database, table, picked);
-          setNotice({ ok: true, text: tpl(t.table.importDone, { rows: r.rows }) });
-          setReloadKey((k) => k + 1);
-        } catch (e) {
-          setNotice({ ok: false, text: errorText(e) });
-        } finally {
-          setBusyText(null);
-        }
-      },
-    );
+  // 全件インポート（既存の行は残し、NDJSON の行を追加する）。ポリシーの「インポート」で判定する。
+  // ファイルを選んだ後に必ず確認を出し（警告の確認も兼ねる）、コミットの間隔をこの回だけ変えられるようにする
+  async function importTable() {
+    if (!allowed("importTable")) return;
+    const picked = await open({
+      multiple: false,
+      filters: [{ name: "NDJSON", extensions: ["ndjson", "jsonl"] }],
+    });
+    if (typeof picked !== "string") return;
+    setImportAsk({ path: picked, commitRows: String(loadImportCommitRows()) });
+  }
+
+  async function runImport(path: string, commitEvery: number) {
+    setImportAsk(null);
+    setBusyText(t.table.importing);
+    setNotice(null);
+    try {
+      const r = await api.importTable(connectionId, database, table, path, commitEvery);
+      setNotice({ ok: true, text: tpl(t.table.importDone, { rows: r.rows }) });
+    } catch (e) {
+      setNotice({ ok: false, text: errorText(e) });
+    } finally {
+      setBusyText(null);
+      // 途中でコミットした分は入っているので、失敗しても読み直す
+      setReloadKey((k) => k + 1);
+    }
   }
 
   // 表の中の入力欄（1 セル分）。キーの列と切り詰めた値は、既存の行では編集できない。
@@ -297,7 +302,7 @@ export default function TableView({ connectionId, environment, database, table }
         <button onClick={() => void exportTable()} disabled={!page || busyText !== null}>
           {t.table.export}
         </button>
-        <button onClick={importTable} disabled={!page || busyText !== null}>
+        <button onClick={() => void importTable()} disabled={!page || busyText !== null}>
           {t.table.import}
         </button>
         <button onClick={() => setReloadKey((k) => k + 1)} disabled={loading}>
@@ -399,6 +404,38 @@ export default function TableView({ connectionId, environment, database, table }
             </tbody>
           </table>
         </div>
+      )}
+
+      {importAsk && (
+        <ConfirmDialog
+          title={opLabel("importTable")}
+          message={tpl(t.table.importConfirm, { db: database, table })}
+          environment={environment}
+          canConfirm={parseCommitRows(importAsk.commitRows) !== null}
+          onCancel={() => setImportAsk(null)}
+          onConfirm={() => {
+            const n = parseCommitRows(importAsk.commitRows);
+            if (n !== null) void runImport(importAsk.path, n);
+          }}
+        >
+          <div className="field" style={{ marginTop: 10 }}>
+            <span className="field-label">{t.table.importFile}</span>
+            <div style={{ fontSize: 11, color: "var(--text-sub)", wordBreak: "break-all" }}>{importAsk.path}</div>
+          </div>
+          <div className="field">
+            <span className="field-label">{t.settings.commitRows}</span>
+            <input
+              value={importAsk.commitRows}
+              inputMode="numeric"
+              onChange={(e) => setImportAsk({ ...importAsk, commitRows: e.target.value })}
+              style={{ width: 120 }}
+            />
+          </div>
+          <div className="field-hint">{t.settings.commitRowsHint}</div>
+          {parseCommitRows(importAsk.commitRows) === null && (
+            <div className="form-error">{t.settings.commitRowsInvalid}</div>
+          )}
+        </ConfirmDialog>
       )}
 
       {pending && (

@@ -24,7 +24,6 @@ const ja = {
     untitled: "（無題）",
   },
   titlebar: {
-    policy: "ポリシー設定",
     about: "バージョン情報",
     users: "ユーザーと権限",
     minimize: "最小化",
@@ -135,6 +134,7 @@ const ja = {
     deleteDone: "行を削除しました",
     exportDone: "エクスポート完了: {rows} 行",
     importDone: "インポート完了: {rows} 行",
+    importFile: "ファイル",
   },
   query: {
     subData: "データ",
@@ -155,6 +155,13 @@ const ja = {
     title: "ポリシー設定",
     hint: "環境ごとに、書き込み操作を「許可」「警告（確認を出す）」「禁止」のどれにするかを決めます。",
     blocked: "{env}環境では「{op}」は禁止されています",
+  },
+  settings: {
+    title: "設定",
+    importSection: "インポート",
+    commitRows: "コミットの間隔（行）",
+    commitRowsHint: "この行数ごとにコミットします。途中で失敗しても、それまでにコミットした行は残ります（もう一度入れると重複することがあります）。0 にすると全体を 1 つのトランザクションにし、失敗したら全体を戻します。",
+    commitRowsInvalid: "0 以上の整数を入れてください",
   },
   users: {
     title: "ユーザーと権限",
@@ -263,6 +270,7 @@ const ja = {
     binaryNotEditable: "バイナリ列「{0}」は表の中では編集できません",
     rowNotFound: "対象の行が見つかりませんでした（ほかで変更・削除された可能性があります。読み直してください）",
     rowKeyMismatch: "行の指定がテーブルのキーと合いません（テーブルの定義が変わった可能性があります。読み直してください）",
+    importPartial: "{0} 行まではコミット済みで、残っています。その後で失敗しました：{1}",
     jsonLine: "{0} 行目の JSON が不正です: {1}",
     jsonNotObject: "{0} 行目が JSON のオブジェクトではありません",
     columnMismatch: "{0} 行目の列が最初の行と一致しません",

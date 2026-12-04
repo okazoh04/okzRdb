@@ -244,10 +244,11 @@ pub async fn import_table(
     database: String,
     table: String,
     path: String,
+    commit_every: Option<u64>,
 ) -> Result<TransferResult, String> {
     enforce(&state, &connection_id, Op::ImportTable).await?;
     let pool = get_pool(&state, &connection_id).await?;
-    transfer::import_table(&pool, &database, &table, &PathBuf::from(path)).await
+    transfer::import_table(&pool, &database, &table, &PathBuf::from(path), commit_every).await
 }
 
 /// DB の全テーブルを ZIP（定義とデータ）へ書き出す
