@@ -48,12 +48,13 @@ export function ResizeHandles() {
 
 // 自前のタイトルバー（okzMongo と同じ作り）。OS の枠は使わない（tauri.conf.json の decorations: false）。
 // 左にアプリ名と現在地、右に設定・About・窓の操作。余白（data-tauri-drag-region）のドラッグで窓を動かし、
-// ダブルクリックで最大化を切り替える。ボタンには drag-region を付けない
+// ダブルクリックで最大化を切り替える（Tauri の drag-region が行う。自前の onDoubleClick を足すと二重に切り替わり、
+// ボタンの素早い 2 回押しでも最大化してしまう）。ボタンには drag-region を付けない
 export default function TitleBar({ onOpenSettings, onOpenAbout, onOpenUsers, breadcrumb }: Props) {
   const { t } = useI18n();
   const win = getCurrentWindow();
   return (
-    <div className="titlebar" data-tauri-drag-region onDoubleClick={() => void win.toggleMaximize()}>
+    <div className="titlebar" data-tauri-drag-region>
       <span className="titlebar-title" data-tauri-drag-region>
         okzRdb
       </span>
