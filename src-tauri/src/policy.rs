@@ -1,6 +1,7 @@
 //! 環境別の操作ポリシー（許可・警告・禁止）。バックエンドで保存し、バックエンドで判定する。
 //! 「禁止」はここで必ず止める。「警告」は確認ダイアログ（フロント）で扱う。
 
+use crate::db::DbKind;
 use std::fs;
 use std::path::Path;
 
@@ -189,34 +190,125 @@ pub fn save(dir: &Path, policy: &Policy) -> Result<(), String> {
 const READ_ONLY: &[&str] = &["SELECT", "SHOW", "DESCRIBE", "DESC", "EXPLAIN"];
 const DDL: &[&str] = &["CREATE", "ALTER", "DROP", "TRUNCATE", "RENAME", "GRANT", "REVOKE"];
 
-/// 文字列・バッククォート・コメントの外の ";" で文に分ける
-pub fn split_statements(sql: &str) -> Vec<String> {
+fn is_ident_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_' || c == '$'
+}
+
+/// 文字列・引用符付きの識別子・コメントの外の ";" で文に分ける。コメントは空白に置き換える。
+/// DB の構文に合わせる（ずれると、文字列やコメントの中に次の文が隠れて、判定をすり抜ける）。
+/// - MariaDB: '…' "…" はバックスラッシュでエスケープ、`…` はしない。コメントは # と「-- 」（後ろに空白）と /* */。
+///   /*! … */ と /*M! … */ は実行されるので、中身を文として扱う
+/// - PostgreSQL: '…' はバックスラッシュでエスケープしない（E'…' だけする）。$タグ$ … $タグ$ も文字列。
+///   コメントは -- と /* */（入れ子にできる）
+pub fn split_statements(sql: &str, kind: DbKind) -> Vec<String> {
+    let pg = kind == DbKind::Postgres;
+    let c: Vec<char> = sql.chars().collect();
+    let n = c.len();
+    let at = |i: usize| c.get(i).copied();
     let mut out = Vec::new();
     let mut cur = String::new();
-    let mut quote: Option<char> = None;
-    let mut chars = sql.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if let Some(q) = quote {
-            cur.push(ch);
-            if ch == '\\' && q != '`' {
-                if let Some(next) = chars.next() {
-                    cur.push(next);
+    let mut in_exec_comment = false;
+    let mut i = 0;
+    while i < n {
+        let ch = c[i];
+        // 1 行のコメント
+        let dash_comment = ch == '-' && at(i + 1) == Some('-') && (pg || at(i + 2).is_none_or(|x| x.is_whitespace()));
+        if dash_comment || (!pg && ch == '#') {
+            while i < n && c[i] != '\n' {
+                i += 1;
+            }
+            cur.push(' ');
+            continue;
+        }
+        if ch == '/' && at(i + 1) == Some('*') {
+            // MariaDB の実行されるコメント：印と版の数字だけを飛ばし、中身は文として読む
+            let exec_mark = match (at(i + 2), at(i + 3)) {
+                (Some('!'), _) => Some(3),
+                (Some('M'), Some('!')) => Some(4),
+                _ => None,
+            };
+            if let (false, Some(len)) = (pg, exec_mark) {
+                i += len;
+                while i < n && c[i].is_ascii_digit() {
+                    i += 1;
                 }
-            } else if ch == q {
-                quote = None;
+                in_exec_comment = true;
+                cur.push(' ');
+                continue;
+            }
+            let mut depth = 1;
+            i += 2;
+            while i < n && depth > 0 {
+                if pg && c[i] == '/' && at(i + 1) == Some('*') {
+                    depth += 1;
+                    i += 2;
+                } else if c[i] == '*' && at(i + 1) == Some('/') {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            cur.push(' ');
+            continue;
+        }
+        if in_exec_comment && ch == '*' && at(i + 1) == Some('/') {
+            in_exec_comment = false;
+            i += 2;
+            cur.push(' ');
+            continue;
+        }
+        // 文字列と引用符付きの識別子
+        if ch == '\'' || ch == '"' || (!pg && ch == '`') {
+            let backslash = if pg {
+                // E'…'（直前が E で、その前が識別子の一部でない）だけがバックスラッシュでエスケープする
+                ch == '\''
+                    && matches!(i.checked_sub(1).and_then(|k| at(k)), Some('E' | 'e'))
+                    && !i.checked_sub(2).and_then(|k| at(k)).is_some_and(is_ident_char)
+            } else {
+                ch != '`'
+            };
+            cur.push(ch);
+            i += 1;
+            while i < n {
+                let x = c[i];
+                cur.push(x);
+                i += 1;
+                if backslash && x == '\\' {
+                    if i < n {
+                        cur.push(c[i]);
+                        i += 1;
+                    }
+                } else if x == ch {
+                    break;
+                }
             }
             continue;
         }
-        match ch {
-            '\'' | '"' | '`' => {
-                quote = Some(ch);
-                cur.push(ch);
+        // PostgreSQL の $タグ$ … $タグ$（$1 などのパラメーターは対象外。識別子の中の $ も対象外）
+        if pg && ch == '$' && !i.checked_sub(1).and_then(|k| at(k)).is_some_and(is_ident_char) {
+            let mut j = i + 1;
+            while j < n && (c[j].is_alphanumeric() || c[j] == '_') && !(j == i + 1 && c[j].is_ascii_digit()) {
+                j += 1;
             }
-            ';' => {
-                out.push(std::mem::take(&mut cur));
+            if at(j) == Some('$') {
+                let tag: String = c[i..=j].iter().collect();
+                let rest: String = c[j + 1..].iter().collect();
+                let end = match rest.find(&tag) {
+                    Some(k) => j + 1 + rest[..k].chars().count() + tag.chars().count(),
+                    None => n,
+                };
+                cur.extend(&c[i..end]);
+                i = end;
+                continue;
             }
-            _ => cur.push(ch),
         }
+        if ch == ';' {
+            out.push(std::mem::take(&mut cur));
+        } else {
+            cur.push(ch);
+        }
+        i += 1;
     }
     out.push(cur);
     out.into_iter()
@@ -225,35 +317,19 @@ pub fn split_statements(sql: &str) -> Vec<String> {
         .collect()
 }
 
-/// 先頭の空白とコメント（-- / # / 複数行の コメント）を飛ばして、最初の語を大文字で返す
+/// 文の最初の語を大文字で返す（コメントは split_statements で取り除いてある）
 pub fn first_keyword(stmt: &str) -> String {
-    let mut s = stmt.trim_start();
-    loop {
-        if s.starts_with("--") || s.starts_with('#') {
-            s = match s.find('\n') {
-                Some(i) => &s[i + 1..],
-                None => "",
-            };
-        } else if s.starts_with("/*") {
-            s = match s.find("*/") {
-                Some(i) => &s[i + 2..],
-                None => "",
-            };
-        } else {
-            break;
-        }
-        s = s.trim_start();
-    }
-    s.chars()
+    stmt.trim_start()
+        .chars()
         .take_while(|c| c.is_ascii_alphabetic())
         .collect::<String>()
         .to_ascii_uppercase()
 }
 
 /// 文全体で最も強い操作を返す。読み取りだけなら None（ポリシーの対象外）
-pub fn sql_operation(sql: &str) -> Option<Op> {
+pub fn sql_operation(sql: &str, kind: DbKind) -> Option<Op> {
     let mut worst = None;
-    for stmt in split_statements(sql) {
+    for stmt in split_statements(sql, kind) {
         let kw = first_keyword(&stmt);
         if kw.is_empty() || READ_ONLY.contains(&kw.as_str()) {
             continue;
@@ -270,13 +346,56 @@ pub fn sql_operation(sql: &str) -> Option<Op> {
 mod tests {
     use super::*;
 
+    const M: DbKind = DbKind::Mariadb;
+    const P: DbKind = DbKind::Postgres;
+
     #[test]
     fn classifies_sql() {
-        assert_eq!(sql_operation("SELECT * FROM t"), None);
-        assert_eq!(sql_operation("  -- c\nselect 1"), None);
-        assert_eq!(sql_operation("INSERT INTO t VALUES (1)"), Some(Op::QueryWrite));
-        assert_eq!(sql_operation("SELECT 1; DROP TABLE t"), Some(Op::QueryDdl));
-        assert_eq!(sql_operation("SELECT ';' ; UPDATE t SET a=1"), Some(Op::QueryWrite));
+        for k in [M, P] {
+            assert_eq!(sql_operation("SELECT * FROM t", k), None);
+            assert_eq!(sql_operation("  -- c\nselect 1", k), None);
+            assert_eq!(sql_operation("INSERT INTO t VALUES (1)", k), Some(Op::QueryWrite));
+            assert_eq!(sql_operation("SELECT 1; DROP TABLE t", k), Some(Op::QueryDdl));
+            assert_eq!(sql_operation("SELECT ';' ; UPDATE t SET a=1", k), Some(Op::QueryWrite));
+            // コメントの中の引用符で、次の文が隠れない
+            assert_eq!(sql_operation("SELECT 1 -- don't\n; DROP TABLE t", k), Some(Op::QueryDdl));
+            assert_eq!(sql_operation("SELECT 1 /* it's */; DROP TABLE t", k), Some(Op::QueryDdl));
+            // コメントだけの文は数えない
+            assert_eq!(sql_operation("SELECT 1; /* x */", k), None);
+        }
+    }
+
+    #[test]
+    fn mariadb_syntax() {
+        // バックスラッシュで ' をエスケープするので、文字列は続いている
+        assert_eq!(sql_operation(r"SELECT 'a\'; DROP TABLE t'", M), None);
+        // # はコメント。「--」の後ろに空白が無ければコメントではない（引き算）
+        assert_eq!(sql_operation("SELECT 1 # x\n; DROP TABLE t", M), Some(Op::QueryDdl));
+        assert_eq!(sql_operation("SELECT 1--1; DROP TABLE t", M), Some(Op::QueryDdl));
+        // 実行されるコメントの中身は文として扱う
+        assert_eq!(sql_operation("SELECT 1; /*!50000 DROP TABLE t */", M), Some(Op::QueryDdl));
+        assert_eq!(sql_operation("/*M! DELETE FROM t */", M), Some(Op::QueryWrite));
+        // MariaDB では $ は引用符ではない
+        assert_eq!(sql_operation("SELECT $$; DROP TABLE t; $$", M), Some(Op::QueryDdl));
+    }
+
+    #[test]
+    fn postgres_syntax() {
+        // 標準の文字列はバックスラッシュでエスケープしない。'a\' で終わり、次の DROP は別の文
+        assert_eq!(sql_operation(r"SELECT 'a\'; DROP TABLE t; --'", P), Some(Op::QueryDdl));
+        // E'…' はエスケープする
+        assert_eq!(sql_operation(r"SELECT E'a\'; DROP TABLE t'", P), None);
+        // $$ の中の ; と引用符は文字列の一部
+        assert_eq!(
+            sql_operation("DO $$ BEGIN PERFORM 'it''s'; END $$; SELECT 1", P),
+            Some(Op::QueryWrite)
+        );
+        assert_eq!(sql_operation("SELECT $tag$ ; DROP TABLE t; $tag$", P), None);
+        assert_eq!(sql_operation("SELECT $a$ it's $a$; DROP TABLE t", P), Some(Op::QueryDdl));
+        // $1 はパラメーター。識別子の中の $ も引用符ではない
+        assert_eq!(sql_operation("SELECT a$b$ FROM t; DROP TABLE t", P), Some(Op::QueryDdl));
+        // # はコメントではない。/* */ は入れ子にできる
+        assert_eq!(sql_operation("SELECT 1 /* a /* b */ ; DROP TABLE t */", P), None);
     }
 
     #[test]

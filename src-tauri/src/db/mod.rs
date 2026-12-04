@@ -9,6 +9,8 @@
 //! 3. 下の `test_connection` / `open` の `match` に 1 行ずつ足す（足し忘れはコンパイルエラーになる）
 
 pub mod mariadb;
+pub mod ndjson;
+pub mod postgres;
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -35,6 +37,9 @@ pub enum DbKind {
     /// MariaDB（MySQL 互換のプロトコル）。種類を持たない古い接続設定もこれとして読む
     #[default]
     Mariadb,
+    /// PostgreSQL。1 つの接続は 1 つのデータベースに入り（接続設定の database。空なら postgres）、
+    /// 画面の「データベース」の段にはスキーマを出す（MariaDB のデータベースに当たるのはスキーマのため）
+    Postgres,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -52,6 +57,7 @@ pub struct ConnectionConfig {
     pub port: u16,
     pub username: String,
     pub password: String,
+    /// MariaDB では既定の DB（省略可）。PostgreSQL では接続するデータベース（空なら postgres）
     pub database: Option<String>,
     pub tls: bool,
     /// None なら直接接続。Some なら SSH トンネル経由
@@ -90,6 +96,27 @@ impl RowKey {
             RowKey::RowHash => &[],
         }
     }
+}
+
+/// (インデックス名, 列名, NULL を入れられるか) の並び（インデックス名・列の順）から、行の特定方法を選ぶ。
+/// 主キーのインデックス名は "PRIMARY" で渡す（MariaDB の名前。PostgreSQL の実装もこれに合わせて渡す）
+pub fn choose_row_key(rows: &[(String, String, bool)]) -> RowKey {
+    let mut indexes: BTreeMap<&str, (Vec<String>, bool)> = BTreeMap::new();
+    for (index, column, nullable) in rows {
+        let e = indexes.entry(index.as_str()).or_insert_with(|| (Vec::new(), true));
+        e.0.push(column.clone());
+        // NULL を入れられる列を含む UNIQUE キーは、NULL の行を区別できない
+        e.1 &= !nullable;
+    }
+    if let Some((columns, _)) = indexes.remove("PRIMARY") {
+        return RowKey::Primary { columns };
+    }
+    indexes
+        .into_iter()
+        .filter(|(_, (_, not_null))| *not_null)
+        .min_by(|a, b| a.1 .0.len().cmp(&b.1 .0.len()).then(a.0.cmp(b.0)))
+        .map(|(name, (columns, _))| RowKey::Unique { name: name.to_string(), columns })
+        .unwrap_or(RowKey::RowHash)
 }
 
 /// 画面から送られる、書き込む行の指定。テーブルの RowKey と種類・列が合わなければ拒否する
@@ -165,7 +192,8 @@ pub struct UserAccount {
 /// 開いている 1 つの接続（中身はプールなど、DB ごとに違う）。コマンドはこのトレイトだけを使う。
 ///
 /// 値の約束（どの DB でも同じにする。画面はこれを前提にしている）
-/// - セルの値は JSON：整数・浮動小数は数値、バイナリは base64 の文字列、それ以外は文字列、NULL は null
+/// - セルの値は JSON：整数・浮動小数は数値、真偽値（PostgreSQL の boolean）は真偽値、バイナリは base64 の文字列、
+///   それ以外は文字列、NULL は null
 /// - 行の書き込みの値は文字列（None は NULL）で受け取る
 /// - エラーは `errcode::coded` の形か、DB の生の文
 #[async_trait]
@@ -250,6 +278,7 @@ pub type SharedSession = Arc<dyn Session>;
 pub async fn test_connection(cfg: &ConnectionConfig, host: &str, port: u16) -> Result<String, String> {
     match cfg.kind {
         DbKind::Mariadb => mariadb::test_connection(cfg, host, port).await,
+        DbKind::Postgres => postgres::test_connection(cfg, host, port).await,
     }
 }
 
@@ -257,6 +286,7 @@ pub async fn test_connection(cfg: &ConnectionConfig, host: &str, port: u16) -> R
 pub async fn open(cfg: &ConnectionConfig, host: &str, port: u16) -> Result<SharedSession, String> {
     match cfg.kind {
         DbKind::Mariadb => Ok(Arc::new(mariadb::open(cfg, host, port).await?)),
+        DbKind::Postgres => Ok(Arc::new(postgres::open(cfg, host, port).await?)),
     }
 }
 
@@ -272,5 +302,30 @@ mod tests {
         let cfg: ConnectionConfig = serde_json::from_str(old).unwrap();
         assert_eq!(cfg.kind, DbKind::Mariadb);
         assert!(serde_json::to_string(&cfg).unwrap().contains(r#""kind":"mariadb""#));
+        let pg: DbKind = serde_json::from_str(r#""postgres""#).unwrap();
+        assert_eq!(pg, DbKind::Postgres);
+    }
+
+    fn idx(rows: &[(&str, &str, bool)]) -> Vec<(String, String, bool)> {
+        rows.iter().map(|(a, b, c)| (a.to_string(), b.to_string(), *c)).collect()
+    }
+
+    #[test]
+    fn row_key_prefers_primary_then_not_null_unique() {
+        let cols = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        // 主キーがあれば主キー
+        let k = choose_row_key(&idx(&[("PRIMARY", "id", false), ("u", "code", false)]));
+        assert_eq!(k, RowKey::Primary { columns: cols(&["id"]) });
+        // NULL を入れられる列を含む UNIQUE は使わず、列の少ない NOT NULL の UNIQUE を選ぶ
+        let k = choose_row_key(&idx(&[
+            ("a_nullable", "x", true),
+            ("b_two", "p", false),
+            ("b_two", "q", false),
+            ("c_one", "r", false),
+        ]));
+        assert_eq!(k, RowKey::Unique { name: "c_one".into(), columns: cols(&["r"]) });
+        // どれもなければ行のハッシュ
+        assert_eq!(choose_row_key(&idx(&[("u", "x", true)])), RowKey::RowHash);
+        assert_eq!(choose_row_key(&[]), RowKey::RowHash);
     }
 }

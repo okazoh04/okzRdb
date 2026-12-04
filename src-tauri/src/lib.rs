@@ -4,6 +4,8 @@ mod db;
 mod errcode;
 #[cfg(test)]
 mod live_tests;
+#[cfg(test)]
+mod live_tests_pg;
 mod policy;
 mod ssh;
 mod state;

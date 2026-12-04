@@ -45,6 +45,18 @@ pub async fn set_policy(state: State<'_, AppState>, policy: Policy) -> Result<()
     Ok(())
 }
 
+/// 接続の DB の種類（SQL の構文の判定に使う）
+async fn connection_kind(state: &AppState, connection_id: &str) -> Result<db::DbKind, String> {
+    state
+        .connections
+        .lock()
+        .await
+        .iter()
+        .find(|c| c.id == connection_id)
+        .map(|c| c.kind)
+        .ok_or_else(|| crate::errcode::coded("connectionNotFound", &[&connection_id]))
+}
+
 fn not_connected(id: &str) -> String {
     crate::errcode::coded("notConnected", &[id])
 }
@@ -435,7 +447,7 @@ pub async fn execute_query(
     database: Option<String>,
     sql: String,
 ) -> Result<QueryResult, String> {
-    if let Some(op) = policy::sql_operation(&sql) {
+    if let Some(op) = policy::sql_operation(&sql, connection_kind(&state, &connection_id).await?) {
         enforce(&state, &connection_id, op).await?;
     }
     let session = get_session(&state, &connection_id).await?;

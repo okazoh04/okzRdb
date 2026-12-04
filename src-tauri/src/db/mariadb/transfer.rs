@@ -1,13 +1,11 @@
-//! 全件のインポート・エクスポート、DB のダンプ・リストア。
-//! 形式は NDJSON（1 行 1 件の JSON）。DB ダンプは ZIP に
-//!   schema/<テーブル>.sql（SHOW CREATE TABLE）と data/<テーブル>.ndjson を入れる。
+//! MariaDB の全件のインポート・エクスポート、DB のダンプ・リストア。
+//! 形式は `db::ndjson` を参照。ダンプの schema/<テーブル>.sql は SHOW CREATE TABLE の結果。
 //! バイナリ列は {"$binary": "<base64>"} で書く（文字列として書くと戻せないため）。
 
 use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::path::Path;
 
-use base64::Engine;
 use futures_util::TryStreamExt;
 use serde_json::{Map, Value};
 use sqlx::mysql::MySqlArguments;
@@ -15,11 +13,8 @@ use sqlx::query::Query;
 use sqlx::{Column, MySql, MySqlConnection, MySqlPool, Row, TypeInfo};
 
 use super::query::{bytes_as_text, decode_cell, quote_ident};
+use crate::db::ndjson::{self, Commits, Rows};
 use crate::db::TransferResult;
-
-/// 1 回の INSERT に入れる最大の列×行の数（MariaDB のプレースホルダ上限に余裕を持たせる）
-const MAX_PLACEHOLDERS: usize = 60_000;
-const MAX_BATCH_ROWS: usize = 1000;
 
 fn es<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
@@ -42,12 +37,7 @@ fn binary_value(type_name: &str, bytes: Vec<u8>) -> Value {
             return Value::from(s);
         }
     }
-    let mut m = Map::new();
-    m.insert(
-        "$binary".to_string(),
-        Value::from(base64::engine::general_purpose::STANDARD.encode(bytes)),
-    );
-    Value::Object(m)
+    ndjson::binary_json(&bytes)
 }
 
 /// テーブルの全行を NDJSON として書く。行数の上限はない（1 行ずつ流す）
@@ -97,27 +87,13 @@ fn bind_json<'q>(q: Query<'q, MySql, MySqlArguments>, v: &Value) -> Query<'q, My
             }
         }
         Value::String(s) => q.bind(s.clone()),
-        Value::Object(o) => match o.get("$binary") {
-            Some(Value::String(b)) => match base64::engine::general_purpose::STANDARD.decode(b) {
-                Ok(bytes) => q.bind(bytes),
-                Err(_) => q.bind(b.clone()),
-            },
+        Value::Object(o) => match (ndjson::binary_bytes(v), o.get("$binary")) {
+            (Some(bytes), _) => q.bind(bytes),
+            // base64 として読めない "$binary" は、その文字列のまま入れる
+            (None, Some(Value::String(b))) => q.bind(b.clone()),
             _ => q.bind(v.to_string()),
         },
         Value::Array(_) => q.bind(v.to_string()),
-    }
-}
-
-/// バインドしたときの大きさの目安（バイナリは base64 を戻した長さ）
-fn value_bytes(v: &Value) -> usize {
-    match v {
-        Value::String(s) => s.len(),
-        Value::Object(o) => match o.get("$binary") {
-            Some(Value::String(b)) => b.len() / 4 * 3,
-            _ => v.to_string().len(),
-        },
-        Value::Array(_) => v.to_string().len(),
-        _ => 8,
     }
 }
 
@@ -141,14 +117,6 @@ async fn flush(
     Ok(r.rows_affected())
 }
 
-/// 途中でコミットするときの状態。every 行ごとに COMMIT して、次のトランザクションを始める
-struct Commits {
-    every: u64,
-    /// コミット済みの行数（途中で失敗したときに、どこまで入ったかを伝える）
-    committed: u64,
-    pending: u64,
-}
-
 /// NDJSON を読んで INSERT する。全行の列名が同じであることを確かめる。
 /// commits が None なら、呼び出し側のトランザクションの中で入れるだけ（コミットしない）
 async fn import_lines<R: BufRead>(
@@ -159,7 +127,7 @@ async fn import_lines<R: BufRead>(
     mut commits: Option<&mut Commits>,
 ) -> Result<u64, String> {
     let dest = target(database, table);
-    let mut cols: Option<Vec<String>> = None;
+    let mut rows = Rows::new(reader);
     let mut batch: Vec<Map<String, Value>> = Vec::new();
     let mut batch_bytes = 0usize;
     let mut inserted = 0u64;
@@ -172,30 +140,10 @@ async fn import_lines<R: BufRead>(
         .map_err(es)?;
     let byte_budget = (max_packet / 2) as usize;
 
-    for (idx, line) in reader.lines().enumerate() {
-        let line = line.map_err(es)?;
-        if line.trim().is_empty() {
-            continue;
-        }
-        let v: Value = serde_json::from_str(&line)
-            .map_err(|e| crate::errcode::coded("jsonLine", &[&(idx + 1).to_string(), &e.to_string()]))?;
-        let Value::Object(obj) = v else {
-            return Err(crate::errcode::coded("jsonNotObject", &[&(idx + 1).to_string()]));
-        };
-
-        let names = match &cols {
-            Some(c) => c.clone(),
-            None => {
-                let c: Vec<String> = obj.keys().cloned().collect();
-                cols = Some(c.clone());
-                c
-            }
-        };
-        if obj.len() != names.len() || names.iter().any(|k| !obj.contains_key(k)) {
-            return Err(crate::errcode::coded("columnMismatch", &[&(idx + 1).to_string()]));
-        }
-
-        let row_bytes: usize = obj.values().map(value_bytes).sum();
+    while let Some(obj) = rows.next() {
+        let obj = obj?;
+        let names = rows.columns().unwrap_or_default().to_vec();
+        let row_bytes: usize = obj.values().map(ndjson::value_bytes).sum();
         if !batch.is_empty() && batch_bytes + row_bytes > byte_budget {
             inserted += flush(conn, &dest, &names, &batch).await?;
             commit_if_due(conn, &mut commits, batch.len() as u64).await?;
@@ -204,12 +152,7 @@ async fn import_lines<R: BufRead>(
         }
         batch.push(obj);
         batch_bytes += row_bytes;
-        // 途中でコミットするなら、コミットの区切りを越えてまとめない
-        let mut limit = (MAX_PLACEHOLDERS / names.len().max(1)).clamp(1, MAX_BATCH_ROWS);
-        if let Some(c) = commits.as_deref() {
-            limit = limit.min((c.every - c.pending).clamp(1, usize::MAX as u64) as usize);
-        }
-        if batch.len() >= limit {
+        if batch.len() >= ndjson::batch_limit(names.len(), commits.as_deref()) {
             inserted += flush(conn, &dest, &names, &batch).await?;
             commit_if_due(conn, &mut commits, batch.len() as u64).await?;
             batch.clear();
@@ -217,7 +160,7 @@ async fn import_lines<R: BufRead>(
         }
     }
 
-    if let Some(names) = &cols {
+    if let Some(names) = rows.columns() {
         if !batch.is_empty() {
             inserted += flush(conn, &dest, names, &batch).await?;
             if let Some(c) = commits.as_deref_mut() {
@@ -231,11 +174,9 @@ async fn import_lines<R: BufRead>(
 /// 入れた行を数え、区切りに達していればコミットして次のトランザクションを始める
 async fn commit_if_due(conn: &mut MySqlConnection, commits: &mut Option<&mut Commits>, rows: u64) -> Result<(), String> {
     let Some(c) = commits.as_deref_mut() else { return Ok(()) };
-    c.pending += rows;
-    if c.pending >= c.every {
+    if c.add(rows) {
         sqlx::query("COMMIT").execute(&mut *conn).await.map_err(es)?;
-        c.committed += c.pending;
-        c.pending = 0;
+        c.committed_now();
         sqlx::query("START TRANSACTION").execute(&mut *conn).await.map_err(es)?;
     }
     Ok(())
@@ -267,8 +208,7 @@ pub async fn import_table(
     commit_every: Option<u64>,
 ) -> Result<TransferResult, String> {
     let file = File::open(path).map_err(es)?;
-    let every = commit_every.filter(|n| *n > 0).unwrap_or(u64::MAX);
-    let mut commits = Commits { every, committed: 0, pending: 0 };
+    let mut commits = Commits::new(commit_every);
 
     // トランザクションを自分で区切るので、使った接続はプールに戻さず閉じる（途中の状態を残さない）
     let mut conn = pool.acquire().await.map_err(es)?.detach();
@@ -286,12 +226,7 @@ pub async fn import_table(
 
     match result {
         Ok(rows) => Ok(TransferResult { tables: 1, rows }),
-        Err(e) if commits.committed > 0 => Err(crate::errcode::coded_with_cause(
-            "importPartial",
-            &[&commits.committed.to_string()],
-            &e,
-        )),
-        Err(e) => Err(e),
+        Err(e) => Err(ndjson::import_error(e, &commits)),
     }
 }
 

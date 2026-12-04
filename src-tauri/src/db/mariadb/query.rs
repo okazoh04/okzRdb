@@ -34,7 +34,7 @@ fn connect_options(cfg: &ConnectionConfig, host: &str, port: u16) -> MySqlConnec
 
 /// 接続テストとサーバーバージョン取得（プールは作らない）
 pub async fn test_connection(cfg: &ConnectionConfig, host: &str, port: u16) -> Result<String, String> {
-    let mut conn = tokio::time::timeout(
+    let mut conn: MySqlConnection = tokio::time::timeout(
         CONNECT_TIMEOUT,
         sqlx::Connection::connect_with(&connect_options(cfg, host, port)),
     )
@@ -299,27 +299,8 @@ async fn row_key(conn: &mut MySqlConnection, database: &str, table: &str) -> Res
     .fetch_all(&mut *conn)
     .await
     .map_err(|e| e.to_string())?;
-    Ok(choose_row_key(&rows))
-}
-
-/// (インデックス名, 列名, IS_NULLABLE) の並び（インデックス名・列の順）から、行の特定方法を選ぶ
-fn choose_row_key(rows: &[(String, String, String)]) -> RowKey {
-    let mut indexes: BTreeMap<&str, (Vec<String>, bool)> = BTreeMap::new();
-    for (index, column, nullable) in rows {
-        let e = indexes.entry(index.as_str()).or_insert_with(|| (Vec::new(), true));
-        e.0.push(column.clone());
-        // NULL を入れられる列を含む UNIQUE キーは、NULL の行を区別できない
-        e.1 &= nullable == "NO";
-    }
-    if let Some((columns, _)) = indexes.remove("PRIMARY") {
-        return RowKey::Primary { columns };
-    }
-    indexes
-        .into_iter()
-        .filter(|(_, (_, not_null))| *not_null)
-        .min_by(|a, b| a.1 .0.len().cmp(&b.1 .0.len()).then(a.0.cmp(b.0)))
-        .map(|(name, (columns, _))| RowKey::Unique { name: name.to_string(), columns })
-        .unwrap_or(RowKey::RowHash)
+    let rows: Vec<(String, String, bool)> = rows.into_iter().map(|(i, c, n)| (i, c, n != "NO")).collect();
+    Ok(crate::db::choose_row_key(&rows))
 }
 
 /// 行の全列の値から作るハッシュの式。値は格納されたバイト列（CAST AS BINARY）の 16 進で並べ、
@@ -555,32 +536,4 @@ fn display_expr(name: &str, ty: &str) -> String {
         return c;
     };
     format!("{body} AS {c}")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn idx(rows: &[(&str, &str, &str)]) -> Vec<(String, String, String)> {
-        rows.iter().map(|(a, b, c)| (a.to_string(), b.to_string(), c.to_string())).collect()
-    }
-
-    #[test]
-    fn row_key_prefers_primary_then_not_null_unique() {
-        let cols = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        // 主キーがあれば主キー
-        let k = choose_row_key(&idx(&[("PRIMARY", "id", "NO"), ("u", "code", "NO")]));
-        assert_eq!(k, RowKey::Primary { columns: cols(&["id"]) });
-        // NULL を入れられる列を含む UNIQUE は使わず、列の少ない NOT NULL の UNIQUE を選ぶ
-        let k = choose_row_key(&idx(&[
-            ("a_nullable", "x", "YES"),
-            ("b_two", "p", "NO"),
-            ("b_two", "q", "NO"),
-            ("c_one", "r", "NO"),
-        ]));
-        assert_eq!(k, RowKey::Unique { name: "c_one".into(), columns: cols(&["r"]) });
-        // どれもなければ行のハッシュ
-        assert_eq!(choose_row_key(&idx(&[("u", "x", "YES")])), RowKey::RowHash);
-        assert_eq!(choose_row_key(&[]), RowKey::RowHash);
-    }
 }
