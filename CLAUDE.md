@@ -36,18 +36,21 @@ npm run dev
 npx tsc --noEmit
 cargo check --manifest-path src-tauri/Cargo.toml
 
-# テスト（OKZRDB_TEST_DB があれば、実際の MariaDB に当てる結合テスト src-tauri/src/live_tests.rs も走る）
+# テスト（OKZRDB_TEST_DB・OKZRDB_TEST_SSH があれば、実際の MariaDB・SSH に当てる結合テスト
+# src-tauri/src/live_tests.rs も走る。無ければその部分は何もせず通る）
 cargo test --manifest-path src-tauri/Cargo.toml
-OKZRDB_TEST_DB=127.0.0.1:3306 cargo test --manifest-path src-tauri/Cargo.toml
+OKZRDB_TEST_DB=127.0.0.1:3306 OKZRDB_TEST_SSH=127.0.0.1:2222 cargo test --manifest-path src-tauri/Cargo.toml
 
 # 本番ビルドとインストール
 ./build.sh
 ./install.sh
 
-# 動作確認用の MariaDB（podman のコンテナ。toolbox の中からはホストの podman を使う）
-scripts/test-db.sh start    # 127.0.0.1:3306 / root / okzrdb-test / DB okzrdb_test
+# 動作確認用の MariaDB と SSH サーバー（podman の pod。toolbox の中からはホストの podman を使う）
+scripts/test-db.sh start    # DB 127.0.0.1:3306 / root / okzrdb-test / DB okzrdb_test
+                            # SSH 127.0.0.1:2222 / okz / okzrdb-test、鍵 ~/.cache/okzrdb-test/id_ed25519
+                            # SSH 経由の DB の接続先は 127.0.0.1:3306（pod の中でネットワークを共有）
 scripts/test-db.sh stop     # 停止（データは残る）
-scripts/test-db.sh status | shell | clean   # 状態 / クライアントで接続 / コンテナとデータを消す
+scripts/test-db.sh status | shell | clean   # 状態 / クライアントで接続 / pod とデータ・鍵を消す
 ```
 
 > **Wayland の注意**: WebKit2GTK が Wayland で `Error 71 (EPROTO)` を出す既知バグがあるため、`GDK_BACKEND=x11` が必要。
@@ -103,7 +106,7 @@ React UI
 **結果の上限**: `MAX_ROWS`（5000 行）と合計サイズ `MAX_RESULT_BYTES`（16 MiB）で打ち切り、`truncated` を立てる。上限に達したら残りは読まず、途中まで読んだ接続は `detach` して閉じる（未読の結果が残るためプールに戻さない）。全件の扱いはインポート／エクスポートの機能で行う。
 
 **大量データのメモリ（v0.8.1 で確認）**
-- エクスポート・ダンプは 1 行ずつ流す。メモリに溜めるのは 1 セル分だけ。インポートは `max(1, 60000 / 列数)` 行（最大 1000 行）ごとに INSERT する。リストアは ZIP の中身を流して読む。
+- エクスポート・ダンプは 1 行ずつ流す。メモリに溜めるのは 1 セル分だけ。インポートは `max(1, 60000 / 列数)` 行（最大 1000 行）ごと、かつ値の合計がサーバーの `max_allowed_packet` の半分を超える前に INSERT する（v0.15.2。以前は大きな BLOB の行が続くと 1 回の INSERT が上限を超えて失敗した）。リストアは ZIP の中身を流して読む。
 - テーブル表示は `display_expr()` で、長い文字列（1000 文字超）・バイナリ（1000 バイト超）をサーバー側で先頭だけにする。主キーの列は切り詰めない。切り詰めた値の欄は、表の中の編集で編集できない（上書きを防ぐ）。
 - クエリ履歴は SQL を先頭 2000 文字までだけ保存する（実行は全文）。
 - 残課題：インポートは 1 トランザクションなので、サーバー側の undo ログが大きくなる。巨大なファイルでは、N 行ごとのコミットに分けることを検討する（原子性とのトレードオフ）。
@@ -184,7 +187,7 @@ Linux デスクトップ（Tauri）の共通ルールに従う。`~/.claude/CLAU
 
 ### バージョニング
 
-`major.minor.patch`。不具合修正・内部整理は patch、小規模な機能追加は minor、大規模な改訂は major。`package.json`・`src-tauri/Cargo.toml`・`src-tauri/tauri.conf.json` の 3 か所を揃えて上げる。現在は `0.15.1`（実際の MariaDB で確認して見つかった不具合を修正）。
+`major.minor.patch`。不具合修正・内部整理は patch、小規模な機能追加は minor、大規模な改訂は major。`package.json`・`src-tauri/Cargo.toml`・`src-tauri/tauri.conf.json` の 3 か所を揃えて上げる。現在は `0.15.2`（実際の MariaDB・SSH で確認して見つかった不具合を修正）。
 
 ### Git
 
@@ -215,7 +218,7 @@ Linux デスクトップ（Tauri）の共通ルールに従う。`~/.claude/CLAU
 - 4 段のレイアウトと掴みしろ（窓の外縁に重ねる。右端の縦スクロールは内側に寄せる）、サイドバー幅の変更（220〜600px、`okzrdb-sidebar-width` に保存）、配色
 
 **まだのこと（優先順）**
-1. 実際の MariaDB での動作確認。バックエンドの DB 処理は v0.15.1 で MariaDB 11.8 に当てて確認した（`live_tests.rs`）。残りは SSH トンネルと、画面からの操作
+1. 実際の MariaDB での動作確認。バックエンドの DB 処理と SSH トンネル（パスワード・鍵・TOFU・大きなデータの中継）は v0.15.2 で MariaDB 11.8 に当てて確認した（`live_tests.rs`）。残りは画面からの操作（`cargo tauri dev` で人が触って確かめる）
 2. 多言語の実機での表示確認（特に RTL のアラビア語、長い訳語で崩れないか）
 3. 表の中の編集で BLOB 列を対象から外す（今は base64 表示のまま編集でき、値が壊れる）
 4. 巨大なファイルのインポートを N 行ごとにコミットに分けるか決める（今は 1 トランザクション。原子性とのトレードオフ）

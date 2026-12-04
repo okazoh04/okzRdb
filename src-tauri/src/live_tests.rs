@@ -441,3 +441,103 @@ async fn live_binary_collation_text() {
     assert_eq!(diff.rows[0][0], json!(0));
     let _ = std::fs::remove_file(file);
 }
+
+// ---- SSH トンネル（OKZRDB_TEST_SSH=127.0.0.1:2222 があるときだけ） ----
+
+fn ssh_target() -> Option<(String, u16)> {
+    let v = std::env::var("OKZRDB_TEST_SSH").ok()?;
+    let (h, p) = v.rsplit_once(':')?;
+    Some((h.to_string(), p.parse().ok()?))
+}
+
+/// SSH 経由の接続設定。DB は SSH サーバーから見た 127.0.0.1:3306（test-db.sh の pod）
+fn ssh_config(password: &str, key_file: &str, fingerprint: Option<String>) -> Option<ConnectionConfig> {
+    let (host, port) = ssh_target()?;
+    let mut cfg = config(&self::password());
+    cfg.host = "127.0.0.1".into();
+    cfg.port = 3306;
+    cfg.ssh = Some(crate::ssh::SshConfig {
+        host,
+        port,
+        username: "okz".into(),
+        password: password.into(),
+        key_file: key_file.into(),
+        host_key_fingerprint: fingerprint,
+    });
+    Some(cfg)
+}
+
+fn test_key() -> String {
+    let base = std::env::var("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from(std::env::var("HOME").unwrap()).join(".cache"));
+    base.join("okzrdb-test/id_ed25519").display().to_string()
+}
+
+#[tokio::test]
+async fn live_ssh_password_and_tofu() {
+    let Some(cfg) = ssh_config("okzrdb-test", "", None) else { return };
+    let (host, port, tunnel) = crate::ssh::open_route(&cfg).await.unwrap();
+    let tunnel = tunnel.expect("トンネルが張られていない");
+    assert_eq!(host, "127.0.0.1");
+    assert!(tunnel.host_key_fingerprint.len() > 10);
+    let version = db::test_connection(&cfg, &host, port).await.unwrap();
+    assert!(version.contains("MariaDB"));
+    let fingerprint = tunnel.host_key_fingerprint.clone();
+    drop(tunnel);
+
+    // 記録済みと同じホストキーなら通る
+    let same = ssh_config("okzrdb-test", "", Some(fingerprint)).unwrap();
+    assert!(crate::ssh::open_route(&same).await.is_ok());
+
+    // 記録と違えば拒否する
+    let changed = ssh_config("okzrdb-test", "", Some("SHA256:different".into())).unwrap();
+    let err = crate::ssh::open_route(&changed).await.err().unwrap();
+    assert_eq!(err, crate::ssh::HOST_KEY_CHANGED);
+
+    // パスワードの誤り・認証情報なし
+    let wrong = ssh_config("wrong", "", None).unwrap();
+    assert!(crate::ssh::open_route(&wrong).await.is_err());
+    let none = ssh_config("", "", None).unwrap();
+    assert!(crate::ssh::open_route(&none).await.is_err());
+}
+
+#[tokio::test]
+async fn live_ssh_key_and_traffic() {
+    let Some(cfg) = ssh_config("", &test_key(), None) else { return };
+    let (host, port, tunnel) = crate::ssh::open_route(&cfg).await.unwrap();
+    let _tunnel = tunnel.unwrap();
+    let pool = db::open_pool(&cfg, &host, port).await.unwrap();
+
+    let d = "okzrdb_live_ssh";
+    run(&pool, None, &format!("DROP DATABASE IF EXISTS `{d}`")).await;
+    run(&pool, None, &format!("CREATE DATABASE `{d}`")).await;
+    run(&pool, Some(d), "CREATE TABLE big (id INT PRIMARY KEY, body LONGBLOB)").await;
+    // 1 行 4 MiB を数行。トンネルの中継でバイト列が壊れないこと
+    run(&pool, Some(d), "INSERT INTO big SELECT seq, RANDOM_BYTES(1024) FROM seq_1_to_4").await;
+    run(&pool, Some(d), "UPDATE big SET body = REPEAT(body, 4096)").await;
+    let r = run(&pool, Some(d), "SELECT SUM(LENGTH(body)), MD5(GROUP_CONCAT(MD5(body) ORDER BY id)) FROM big").await;
+    assert_eq!(r.rows[0][0], json!("16777216"));
+    let checksum = r.rows[0][1].clone();
+
+    // エクスポート（全体がトンネルを通る）→ 別テーブルへインポート → 同じ中身
+    let file = tmp("ssh-big.ndjson");
+    transfer::export_table(&pool, d, "big", &file).await.unwrap();
+    run(&pool, Some(d), "CREATE TABLE copy LIKE big").await;
+    transfer::import_table(&pool, d, "copy", &file).await.unwrap();
+    let r = run(&pool, Some(d), "SELECT MD5(GROUP_CONCAT(MD5(body) ORDER BY id)) FROM copy").await;
+    assert_eq!(r.rows[0][0], checksum);
+    let _ = std::fs::remove_file(file);
+
+    // プールの上限（4）を超える同時実行
+    let jobs: Vec<_> = (0..8)
+        .map(|i| {
+            let pool = pool.clone();
+            tokio::spawn(async move { db::execute(&pool, None, &format!("SELECT {i}, SLEEP(0.2)")).await })
+        })
+        .collect();
+    for (i, j) in jobs.into_iter().enumerate() {
+        assert_eq!(j.await.unwrap().unwrap().rows[0][0], json!(i));
+    }
+    run(&pool, None, &format!("DROP DATABASE `{d}`")).await;
+}

@@ -115,6 +115,19 @@ fn bind_json<'q>(q: Query<'q, MySql, MySqlArguments>, v: &Value) -> Query<'q, My
     }
 }
 
+/// バインドしたときの大きさの目安（バイナリは base64 を戻した長さ）
+fn value_bytes(v: &Value) -> usize {
+    match v {
+        Value::String(s) => s.len(),
+        Value::Object(o) => match o.get("$binary") {
+            Some(Value::String(b)) => b.len() / 4 * 3,
+            _ => v.to_string().len(),
+        },
+        Value::Array(_) => v.to_string().len(),
+        _ => 8,
+    }
+}
+
 async fn flush(
     tx: &mut Transaction<'_, MySql>,
     target_sql: &str,
@@ -145,7 +158,16 @@ async fn import_lines<R: BufRead>(
     let dest = target(database, table);
     let mut cols: Option<Vec<String>> = None;
     let mut batch: Vec<Map<String, Value>> = Vec::new();
+    let mut batch_bytes = 0usize;
     let mut inserted = 0u64;
+
+    // 1 回の INSERT はサーバーの max_allowed_packet を超えられない。大きな BLOB の行が続いても
+    // 超えないよう、その半分を目安にまとめる（1 行だけで超える場合は DB のエラーになる）
+    let max_packet: u64 = sqlx::query_scalar("SELECT @@max_allowed_packet")
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(es)?;
+    let byte_budget = (max_packet / 2) as usize;
 
     for (idx, line) in reader.lines().enumerate() {
         let line = line.map_err(es)?;
@@ -170,11 +192,19 @@ async fn import_lines<R: BufRead>(
             return Err(crate::errcode::coded("columnMismatch", &[&(idx + 1).to_string()]));
         }
 
+        let row_bytes: usize = obj.values().map(value_bytes).sum();
+        if !batch.is_empty() && batch_bytes + row_bytes > byte_budget {
+            inserted += flush(tx, &dest, &names, &batch).await?;
+            batch.clear();
+            batch_bytes = 0;
+        }
         batch.push(obj);
+        batch_bytes += row_bytes;
         let limit = (MAX_PLACEHOLDERS / names.len().max(1)).clamp(1, MAX_BATCH_ROWS);
         if batch.len() >= limit {
             inserted += flush(tx, &dest, &names, &batch).await?;
             batch.clear();
+            batch_bytes = 0;
         }
     }
 
