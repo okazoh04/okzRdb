@@ -2,7 +2,8 @@ import { useState } from "react";
 import { api, errorText } from "../api";
 import { ENVIRONMENT_TIERS, envLabel } from "../policy";
 import { useI18n } from "../i18n";
-import type { ConnectionConfig, EnvironmentTier, SshConfig } from "../types";
+import { DEFAULT_PORT } from "../types";
+import type { ConnectionConfig, DbKind, EnvironmentTier, SshConfig } from "../types";
 
 const EMPTY: ConnectionConfig = {
   id: "",
@@ -10,7 +11,7 @@ const EMPTY: ConnectionConfig = {
   kind: "mariadb",
   environment: "development",
   host: "127.0.0.1",
-  port: 3306,
+  port: DEFAULT_PORT.mariadb,
   username: "",
   password: "",
   database: null,
@@ -63,6 +64,9 @@ export default function ConnectionForm({ initial, onSaved, onClose }: Props) {
 
   const set = <K extends keyof ConnectionConfig>(key: K, value: ConnectionConfig[K]) =>
     setForm((f) => ({ ...f, [key]: value }));
+  // 種類を変えたとき、ポートが前の種類の既定値のままなら、新しい種類の既定値にする
+  const setKind = (kind: DbKind) =>
+    setForm((f) => ({ ...f, kind, port: f.port === DEFAULT_PORT[f.kind] ? DEFAULT_PORT[kind] : f.port }));
   const setSshField = <K extends keyof SshConfig>(key: K, value: SshConfig[K]) =>
     setSsh((s) => ({ ...s, [key]: value }));
 
@@ -132,6 +136,12 @@ export default function ConnectionForm({ initial, onSaved, onClose }: Props) {
           <Field label={t.conn.name}>
             <input value={form.name} onChange={(e) => set("name", e.target.value)} style={{ width: "100%" }} />
           </Field>
+          <Field label={t.conn.kind}>
+            <select value={form.kind} onChange={(e) => setKind(e.target.value as DbKind)} style={{ width: "100%" }}>
+              <option value="mariadb">MariaDB</option>
+              <option value="postgres">PostgreSQL</option>
+            </select>
+          </Field>
           <Field label={t.conn.environment}>
             <select
               value={form.environment}
@@ -156,10 +166,11 @@ export default function ConnectionForm({ initial, onSaved, onClose }: Props) {
               />
             </div>
           </Field>
-          <Field label={t.conn.defaultDb}>
+          <Field label={form.kind === "postgres" ? t.conn.pgDatabase : t.conn.defaultDb}>
             <input
               value={form.database ?? ""}
               onChange={(e) => set("database", e.target.value)}
+              placeholder={form.kind === "postgres" ? "postgres" : undefined}
               style={{ width: "100%" }}
             />
           </Field>

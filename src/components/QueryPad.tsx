@@ -4,13 +4,15 @@ import { opLabel } from "../policy";
 import { useI18n } from "../i18n";
 import { useGuard } from "../PolicyGuard";
 import { sqlOperation } from "../lib/sqlOperation";
-import type { EnvironmentTier, QueryResult } from "../types";
+import type { DbKind, EnvironmentTier, QueryResult } from "../types";
 import type { QueryLogEntry } from "./QueryLogPanel";
 
 type Props = {
   connectionId: string;
   database: string;
   environment: EnvironmentTier;
+  /** SQL の構文（文の分け方）の判定に使う */
+  kind: DbKind;
   initialQuery: string;
   /** 実行したクエリを履歴に残す（成功・失敗のどちらも） */
   onLog: (entry: QueryLogEntry) => void;
@@ -24,7 +26,7 @@ type Shown =
   | null;
 
 // SQL の入力欄と結果（okzMongo のクエリパッドと同じ並び：入力・実行・結果）
-export default function QueryPad({ connectionId, database, environment, initialQuery, onLog }: Props) {
+export default function QueryPad({ connectionId, database, environment, kind, initialQuery, onLog }: Props) {
   const { t, tpl } = useI18n();
   const [query, setQuery] = useState(initialQuery);
   const [shown, setShown] = useState<Shown>(null);
@@ -78,7 +80,7 @@ export default function QueryPad({ connectionId, database, environment, initialQ
   async function run() {
     const sql = query.trim();
     if (!sql) return;
-    const op = sqlOperation(sql);
+    const op = sqlOperation(sql, kind);
     if (op !== null) {
       const detail = tpl(t.query.confirm, { db: database ?? "", op: opLabel(op) });
       if (!(await guard({ env: environment, op, detail }))) return;

@@ -35,7 +35,7 @@ cat > "$DESKTOP_FILE" <<EOF
 [Desktop Entry]
 Type=Application
 Name=okzRdb
-Comment=MariaDB GUI クライアント
+Comment=MariaDB / PostgreSQL GUI クライアント
 Exec=env GDK_BACKEND=x11 WEBKIT_DISABLE_DMABUF_RENDERER=1 $BIN_DIR/okzrdb
 Icon=okzrdb
 Categories=Development;Database;

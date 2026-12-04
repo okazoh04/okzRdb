@@ -4,7 +4,7 @@
 
 ## プロジェクト概要
 
-**okzRdb** — Tauri v2 + React 19 + TypeScript + MariaDB（sqlx）で作る MariaDB GUI クライアント。
+**okzRdb** — Tauri v2 + React 19 + TypeScript + sqlx で作る MariaDB / PostgreSQL GUI クライアント（v0.20.0 で PostgreSQL を追加）。
 姉妹アプリ okzMongo（`~/git/okzMongo`）と同じコンセプトを、RDB 向けに読み替えて作る。
 
 **設計の軸（okzMongo から引き継ぐ）**
@@ -36,21 +36,23 @@ npm run dev
 npx tsc --noEmit
 cargo check --manifest-path src-tauri/Cargo.toml
 
-# テスト（OKZRDB_TEST_DB・OKZRDB_TEST_SSH があれば、実際の MariaDB・SSH に当てる結合テスト
-# src-tauri/src/live_tests.rs も走る。無ければその部分は何もせず通る）
+# テスト（OKZRDB_TEST_DB・OKZRDB_TEST_PG・OKZRDB_TEST_SSH があれば、実際の MariaDB・PostgreSQL・SSH に当てる
+# 結合テスト src-tauri/src/live_tests.rs・live_tests_pg.rs も走る。無ければその部分は何もせず通る）
 cargo test --manifest-path src-tauri/Cargo.toml
-OKZRDB_TEST_DB=127.0.0.1:3306 OKZRDB_TEST_SSH=127.0.0.1:2222 cargo test --manifest-path src-tauri/Cargo.toml
+OKZRDB_TEST_DB=127.0.0.1:3306 OKZRDB_TEST_PG=127.0.0.1:5432 OKZRDB_TEST_SSH=127.0.0.1:2222 cargo test --manifest-path src-tauri/Cargo.toml
 
 # 本番ビルドとインストール
 ./build.sh
 ./install.sh
 
-# 動作確認用の MariaDB と SSH サーバー（podman の pod。toolbox の中からはホストの podman を使う）
-scripts/test-db.sh start    # DB 127.0.0.1:3306 / root / okzrdb-test / DB okzrdb_test
+# 動作確認用の MariaDB・PostgreSQL と SSH サーバー（podman の pod。toolbox の中からはホストの podman を使う）
+scripts/test-db.sh start    # MariaDB 127.0.0.1:3306 / root / okzrdb-test / DB okzrdb_test
+                            # PostgreSQL 127.0.0.1:5432 / postgres / okzrdb-test / DB okzrdb_test
                             # SSH 127.0.0.1:2222 / okz / okzrdb-test、鍵 ~/.cache/okzrdb-test/id_ed25519
-                            # SSH 経由の DB の接続先は 127.0.0.1:3306（pod の中でネットワークを共有）
+                            # SSH 経由の DB の接続先は 127.0.0.1:3306 / 5432（pod の中でネットワークを共有）
+                            # PostgreSQL を足す前の pod は、start が作り直す（ボリュームと鍵は残る）
 scripts/test-db.sh stop     # 停止（データは残る）
-scripts/test-db.sh status | shell | clean   # 状態 / クライアントで接続 / pod とデータ・鍵を消す
+scripts/test-db.sh status | shell | psql | clean   # 状態 / mariadb で接続 / psql で接続 / pod とデータ・鍵を消す
 ```
 
 > **Wayland の注意**: WebKit2GTK が Wayland で `Error 71 (EPROTO)` を出す既知バグがあるため、`GDK_BACKEND=x11` が必要。
@@ -63,6 +65,7 @@ scripts/test-db.sh status | shell | clean   # 状態 / クライアントで接�
 React UI
   └─ invoke("コマンド名", { ... })  ─→  Tauri IPC
        └─ src-tauri/src/commands.rs  ─→  db::Session（db/mod.rs）  ─→  db/mariadb/*  ─→  MariaDB
+                                                                    └→  db/postgres/* ─→  PostgreSQL
 ```
 
 フロントからの通信は `@tauri-apps/api/core` の `invoke()` のみ。HTTP / WebSocket は使わない。
@@ -74,9 +77,11 @@ React UI
 | `lib.rs` | `setup` で データフォルダ・暗号鍵・接続設定を読み込み `AppState` を登録。`generate_handler![]` でコマンド登録 |
 | `state.rs` | `AppState`（接続 ID → `SharedSession`（開いている接続）、保存済みの接続設定、データフォルダ、暗号鍵） |
 | `commands.rs` | フロントから呼ばれるコマンド。薄く保ち、ロジックは `db/` / `storage.rs` に置く。DB には `Session` トレイトだけで触る |
-| `db/mod.rs` | DB の種類によらない窓口。`DbKind`・`ConnectionConfig`・共通の結果の型（`QueryResult`・`TablePage`・`RowKey`・`RowRef`・`TransferResult`・`ObjectList`・`UserAccount` など）・上限の定数、`Session` トレイト、種類で振り分ける `test_connection` / `open` |
+| `db/mod.rs` | DB の種類によらない窓口。`DbKind`・`ConnectionConfig`・共通の結果の型（`QueryResult`・`TablePage`・`RowKey`・`RowRef`・`TransferResult`・`ObjectList`・`UserAccount` など）・上限の定数、`Session` トレイト、種類で振り分ける `test_connection` / `open`、行キーの選び方 `choose_row_key` |
+| `db/ndjson.rs` | NDJSON の入出力の DB によらない部分（1 行ずつの読み取りと列の検査 `Rows`、`$binary`、まとめる行数 `batch_limit`、途中のコミット `Commits`） |
 | `db/mariadb/mod.rs` | MariaDB の `Session` 実装（`MariaDb`。中身は `MySqlPool`）。各メソッドは下の 4 つのファイルの関数を呼ぶだけ |
 | `db/mariadb/query.rs` | 接続（`MySqlConnectOptions`）、接続テスト、一覧取得、SQL 実行、セル値の JSON 化、テーブルの表示と行の書き込み。接続先の host/port は引数で受ける（SSH 経由ならトンネルのローカルポート） |
+| `db/postgres/*` | PostgreSQL の実装（`Postgres`。中身は `PgPool`）。`query`・`transfer`・`objects`・`users` の分け方は MariaDB と同じ。下の「PostgreSQL（v0.20.0）」を参照 |
 | `ssh.rs` | SSH トンネル（russh 0.46）。`127.0.0.1` の空きポート → サーバー側の DB へ転送。`Tunnel` は Drop で停止。ホストキーは TOFU（初回に記録、変われば拒否） |
 | `storage.rs` | `connections.json` の読み書き。パスワードは暗号化して書き、読むときに復号する |
 | `crypto.rs` | AES-256-GCM。暗号鍵は `key.bin`（0600）。暗号化済みは `enc:` で始まる Base64 |
@@ -91,7 +96,19 @@ React UI
 - 接続設定の `kind`（`DbKind`。JSON では `"mariadb"`）で実装を選ぶ。`kind` の無い古い `connections.json` は MariaDB として読む（`#[serde(default)]`。テストあり）。
 - **新しい DB を足す手順**: ① `DbKind` に値を足す（フロントの `types.ts` の `DbKind` も）② `db/<種類>/mod.rs` に `test_connection` と、`Session` を実装した型を返す `open` を作る ③ `db/mod.rs` の `test_connection` / `open` の `match` に足す（足し忘れはコンパイルエラー）④ 接続フォームに種類の選択と既定のポートを足す。
 - 値の約束は `Session` のコメントにある（セルの JSON 化、行の値は文字列で受ける、エラーの形）。画面はこれを前提にしているので、どの DB でも守る。
-- まだ MariaDB 寄りのところ：`Session` のメソッドの形（ユーザーは `user@host`、オブジェクトの種類にイベントがある、権限の一覧）、クエリパッドの文の判定（`policy::sql_operation`）、画面（ユーザーと権限・オブジェクトの表示を DB の種類で出し分ける仕組みはまだない）。2 つ目の DB を足すときに、その DB に合わせて見直す。
+- DB の種類で画面を出し分けるのは、接続設定の `kind` を見て行う（`ConnectionForm`・`UsersDialog`・クエリパッドの判定と初期の SQL）。`Session` の形は MariaDB に合わせたまま（`user@host` の host、イベント）で、PostgreSQL の実装は host を無視し、イベントを空で返す。
+
+**PostgreSQL（v0.20.0）**
+- **階層**: 1 つの接続は 1 つのデータベースに入る（`ConnectionConfig.database`。空なら `postgres`）。ツリーの 2 段目（画面の「データベース」、コマンドの引数 `database`）は**スキーマ**として扱う。MariaDB のデータベースに当たるのが PostgreSQL のスキーマで、コマンドと画面の形をそのまま使えるため（ユーザーが選んだ。4 段のツリーは採らない）。
+- **値の読み書き**: 結果は `raw_sql`（シンプルクエリプロトコル。値はすべて文字列の形）で読み、型名で振り分ける（int2/4/8・float4/8 は数値、bool は真偽値、bytea は base64、NaN などそれ以外は文字列）。書き込みは文字列でバインドして `CAST($n AS 型)` で変える（PostgreSQL は文字列を暗黙に数値などへ変えないため）。型は `format_type(型, NULL)` で修飾を外す（`varchar(20)` への CAST は黙って切り詰めるため）。
+- **表示**: キーのあるテーブルはキーの順に並べる（PostgreSQL は更新した行の物理的な位置が変わり、編集した行がページの間を動くため）。長い値は `::text` で先頭だけにする。
+- **行のハッシュ**: `md5(concat_ws(',', coalesce(md5(列::text), '-'), …))`。UPDATE・DELETE に LIMIT が無いので、`ctid = (SELECT ctid … LIMIT 1)` で 1 行を指す。
+- **インポート**: `OVERRIDING SYSTEM VALUE` で IDENTITY（ALWAYS）にも値を入れ、生成列は飛ばす。入れた後に SERIAL・IDENTITY のシーケンスを最大値の後へ進める（`sync_sequences`。MariaDB の AUTO_INCREMENT と違い自動では進まない）。1 回の INSERT は値の合計 64 MiB まで。
+- **ダンプ**: 定義はカタログから組み立てる簡易な CREATE TABLE（列・型・NOT NULL・既定値・IDENTITY・SERIAL・生成列・主キー・一意・CHECK）。外部キー・その他のインデックス・トリガー・権限・パーティションは含まない（ユーザーが選んだ。pg_dump は使わない）。テーブル名はスキーマを付けずに書き、リストアは `SET LOCAL search_path` で戻し先のスキーマに作る。
+- **オブジェクト**: ビュー（マテリアライズドビューを含む）・関数・プロシージャ・トリガー。拡張機能の関数は出さない。名前が同じもの（引数違いの関数、テーブル違いのトリガー）は一覧で 1 つにまとめ、定義はすべてを並べる。トリガーの削除は ON のテーブルを探し、複数あれば `objectAmbiguous` で止める。
+- **ユーザー**: ロール（`pg_` で始まる組み込みは出さない）。権限の表示は ACL を展開して `GRANT … ON … TO …` の形にする。対象は `スキーマ`（USAGE・CREATE）／`スキーマ.*`（ALL TABLES IN SCHEMA）／`スキーマ.テーブル`。対象に合わない権限は `privNotForTarget`。
+- **SQL の文の判定**: `policy::sql_operation(sql, kind)` とフロントの `sqlOperation(sql, kind)` は、DB の構文で文を分ける（PostgreSQL：`$タグ$`、標準の文字列は `\` でエスケープしない、`E'…'`、入れ子のコメント。MariaDB：`#`、「-- 」、実行されるコメント `/*! */`）。ずれると文字列やコメントに次の文が隠れ、判定をすり抜けるため。同じ例のテストを Rust 側に置き、TS 側も同じ結果になることを確かめた（v0.20.0）。
+- 既定のポートは 5432。接続フォームで種類を変えると、ポートが前の種類の既定値のままなら新しい既定値にする。
 
 **現在のコマンド**
 - 接続: `list_connections` / `save_connection` / `remove_connection` / `test_connection` / `connect` / `disconnect`
@@ -154,7 +171,7 @@ React UI
 **ポリシーの操作キー**: `insertRow` / `updateRow` / `deleteRow` / `dropTable` / `truncateTable` / `importTable` / `restoreDatabase` / `queryWrite` / `queryDdl` / `dropObject` / `accountChange`。
 `dropTable` / `truncateTable` はサイドバーのテーブルの ✕・まとめて削除・右クリックの TRUNCATE で使う（v0.18.0）。既定は okzMongo のコレクション削除と同じく本番も「警告」。クエリパッドの `DROP TABLE` は `queryDdl` で判定する（入口が違うため）。
 **確認の出し方（okzMongo と同じ）**: ポリシーの判定は `guard()`。削除（テーブル・オブジェクト）は、判定を通った後に許可でも必ず最終確認（`ConfirmDialog`）を出す。
-`queryDdl` を分けているのは、MariaDB の DDL が暗黙コミットされ、取り消せないため。
+`queryDdl` を分けているのは、MariaDB の DDL が暗黙コミットされ、取り消せないため（PostgreSQL も同じ区分で判定する）。
 
 **ポリシーの操作を増やすとき**：`policy.rs` の `OpLevels` と `policy.ts` の `OperationKey` の両方に足す。古い `policy.json` に無い項目は、読み込み時に既定値で補う（`fill_missing`。テストあり）。
 
@@ -206,7 +223,7 @@ Linux デスクトップ（Tauri）の共通ルールに従う。`~/.claude/CLAU
 
 ### バージョニング
 
-`major.minor.patch`。不具合修正・内部整理は patch、小規模な機能追加は minor、大規模な改訂は major。`package.json`・`src-tauri/Cargo.toml`・`src-tauri/tauri.conf.json` の 3 か所を揃えて上げる。現在は `0.19.1`（DB の扱いを `Session` トレイトで抽象化した）。
+`major.minor.patch`。不具合修正・内部整理は patch、小規模な機能追加は minor、大規模な改訂は major。`package.json`・`src-tauri/Cargo.toml`・`src-tauri/tauri.conf.json` の 3 か所を揃えて上げる。現在は `0.20.0`（PostgreSQL を足した）。
 
 ### Git
 
@@ -223,6 +240,7 @@ Linux デスクトップ（Tauri）の共通ルールに従う。`~/.claude/CLAU
 **済んでいること**
 - Tauri / React / TypeScript の土台、ビルド・インストールスクリプト
 - MariaDB 接続（sqlx）、一覧取得、SQL 実行、セル値の JSON 化
+- PostgreSQL（v0.20.0）。全機能を `Session` で実装し、PostgreSQL 17 に当てる結合テスト（`live_tests_pg.rs`。SSH 経由を含む）で確認。画面は接続フォームの種類の選択、ユーザー画面（ホストなし・権限と対象の形）、クエリパッドの判定を出し分ける
 - 接続の追加・編集・削除、テスト接続、`connections.json` への保存（パスワードは AES-256-GCM で暗号化）
 - SSH トンネル経由の接続（鍵ファイル・パスワード・SSH エージェント、ホストキーの TOFU）
 - テーブルの中身の表示（50 行ずつ、前後のページ送り。`fetch_table_page` は `SHOW COLUMNS` で列名を取り、0 件でも見出しを出す）
@@ -237,6 +255,7 @@ Linux デスクトップ（Tauri）の共通ルールに従う。`~/.claude/CLAU
 - 4 段のレイアウトと掴みしろ（窓の外縁に重ねる。右端の縦スクロールは内側に寄せる）、サイドバー幅の変更（220〜600px、`okzrdb-sidebar-width` に保存）、配色
 
 **まだのこと（優先順）**
-1. 実際の MariaDB での動作確認。バックエンドの DB 処理と SSH トンネル（パスワード・鍵・TOFU・大きなデータの中継）は v0.15.2 で MariaDB 11.8 に当てて確認した（`live_tests.rs`）。残りは画面からの操作（`cargo tauri dev` で人が触って確かめる）
-2. 多言語の実機での表示確認（特に RTL のアラビア語、長い訳語で崩れないか）
-3. オブジェクト（ビュー・ルーチンなど）の作成・変更（SQL エディタで行う方針）
+1. 画面からの動作確認（`cargo tauri dev` で人が触って確かめる）。バックエンドの DB 処理と SSH トンネルは、MariaDB 11.8（v0.15.2、`live_tests.rs`）と PostgreSQL 17（v0.20.0、`live_tests_pg.rs`）に当てて確認した
+2. PostgreSQL の画面の言葉：ツリーの 2 段目はスキーマだが、サイドバーの見出しやダンプの文言は「データベース」のまま
+3. 多言語の実機での表示確認（特に RTL のアラビア語、長い訳語で崩れないか）
+4. オブジェクト（ビュー・ルーチンなど）の作成・変更（SQL エディタで行う方針）

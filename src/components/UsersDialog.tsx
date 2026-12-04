@@ -3,7 +3,7 @@ import { api, errorText } from "../api";
 import { envLabel } from "../policy";
 import { useI18n } from "../i18n";
 import { useGuard } from "../PolicyGuard";
-import type { ConnectionConfig, UserAccount } from "../types";
+import type { ConnectionConfig, DbKind, UserAccount } from "../types";
 
 type Props = {
   /** 接続中のサーバーだけを選べる */
@@ -13,10 +13,20 @@ type Props = {
 };
 
 // 付与・取り消しできる権限（バックエンドの一覧と同じ）
-const PRIVILEGES = [
-  "ALL PRIVILEGES", "SELECT", "INSERT", "UPDATE", "DELETE", "CREATE", "DROP", "ALTER",
-  "INDEX", "EXECUTE", "CREATE VIEW", "SHOW VIEW", "TRIGGER", "EVENT", "REFERENCES",
-];
+const PRIVILEGES: Record<DbKind, string[]> = {
+  mariadb: [
+    "ALL PRIVILEGES", "SELECT", "INSERT", "UPDATE", "DELETE", "CREATE", "DROP", "ALTER",
+    "INDEX", "EXECUTE", "CREATE VIEW", "SHOW VIEW", "TRIGGER", "EVENT", "REFERENCES",
+  ],
+  // USAGE・CREATE はスキーマ（対象が「スキーマ」）に、それ以外はテーブルに付ける
+  postgres: [
+    "ALL PRIVILEGES", "SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER",
+    "USAGE", "CREATE",
+  ],
+};
+
+// 権限の対象の初期値
+const DEFAULT_OBJECT: Record<DbKind, string> = { mariadb: "*.*", postgres: "public.*" };
 
 type Panel =
   | { kind: "grants" }
@@ -34,6 +44,10 @@ export default function UsersDialog({ connected, initialConnectionId, onClose }:
       : connected[0]?.id ?? "",
   );
   const conn = connected.find((c) => c.id === connId);
+  const kind: DbKind = conn?.kind ?? "mariadb";
+  // PostgreSQL のロールにはホストが無い
+  const hasHost = kind === "mariadb";
+  const account = (u: UserAccount) => (hasHost ? `${u.user}@${u.host}` : u.user);
   const [users, setUsers] = useState<UserAccount[]>([]);
   const [selected, setSelected] = useState<UserAccount | null>(null);
   const [grants, setGrants] = useState<string[]>([]);
@@ -62,6 +76,8 @@ export default function UsersDialog({ connected, initialConnectionId, onClose }:
     setSelected(null);
     setGrants([]);
     setPanel({ kind: "grants" });
+    setObject(DEFAULT_OBJECT[kind]);
+    setPrivs((cur) => cur.filter((p) => PRIVILEGES[kind].includes(p)));
     api
       .listUsers(connId)
       .then((list) => {
@@ -79,7 +95,7 @@ export default function UsersDialog({ connected, initialConnectionId, onClose }:
     return () => {
       cancelled = true;
     };
-  }, [connId, reloadKey]);
+  }, [connId, kind, reloadKey]);
 
   async function pick(u: UserAccount) {
     setSelected(u);
@@ -116,13 +132,14 @@ export default function UsersDialog({ connected, initialConnectionId, onClose }:
 
   function askCreate() {
     const user = newUser.trim();
-    const host = newHost.trim() || "%";
+    const host = hasHost ? newHost.trim() || "%" : "";
     if (!user) {
       setError(t.errors.userNameRequired);
       return;
     }
-    void guarded(tpl(t.users.createConfirm, { account: `${user}@${host}` }), () =>
-      change(tpl(t.users.createDone, { account: `${user}@${host}` }), async () => {
+    const target = account({ user, host });
+    void guarded(tpl(t.users.createConfirm, { account: target }), () =>
+      change(tpl(t.users.createDone, { account: target }), async () => {
         await api.createUser(connId, user, host, newPassword || null);
         setNewPassword("");
       }),
@@ -134,15 +151,15 @@ export default function UsersDialog({ connected, initialConnectionId, onClose }:
     const u = selected;
     const self = conn && u.user === conn.username;
     void guarded(
-      tpl(t.users.dropConfirm, { account: `${u.user}@${u.host}`, self: self ? t.users.dropSelfNote : "" }),
-      () => change(tpl(t.users.dropDone, { account: `${u.user}@${u.host}` }), () => api.dropUser(connId, u.user, u.host)),
+      tpl(t.users.dropConfirm, { account: account(u), self: self ? t.users.dropSelfNote : "" }),
+      () => change(tpl(t.users.dropDone, { account: account(u) }), () => api.dropUser(connId, u.user, u.host)),
     );
   }
 
   function askGrant(revoke: boolean) {
     if (!selected) return;
     const u = selected;
-    const target = `${u.user}@${u.host}`;
+    const target = account(u);
     if (privs.length === 0) {
       setError(t.errors.privRequired);
       return;
@@ -233,7 +250,7 @@ export default function UsersDialog({ connected, initialConnectionId, onClose }:
                       }}
                     >
                       <span style={{ color: "var(--text)" }}>{u.user || t.users.anonymous}</span>
-                      <span style={{ color: "var(--text-muted)" }}>@{u.host}</span>
+                      {hasHost && <span style={{ color: "var(--text-muted)" }}>@{u.host}</span>}
                     </div>
                   );
                 })}
@@ -248,10 +265,12 @@ export default function UsersDialog({ connected, initialConnectionId, onClose }:
                       {t.users.userName}
                       <input value={newUser} onChange={(e) => setNewUser(e.target.value)} style={{ width: "100%" }} />
                     </label>
-                    <label>
-                      {t.users.hostLabel}
-                      <input value={newHost} onChange={(e) => setNewHost(e.target.value)} style={{ width: "100%" }} />
-                    </label>
+                    {hasHost && (
+                      <label>
+                        {t.users.hostLabel}
+                        <input value={newHost} onChange={(e) => setNewHost(e.target.value)} style={{ width: "100%" }} />
+                      </label>
+                    )}
                     <label>
                       {t.users.passwordOptional}
                       <input
@@ -274,10 +293,10 @@ export default function UsersDialog({ connected, initialConnectionId, onClose }:
                 {(panel.kind === "grant" || panel.kind === "revoke") && selected && (
                   <div style={{ display: "flex", flexDirection: "column", gap: 8, fontSize: 12 }}>
                     <div style={{ color: "var(--accent)", fontWeight: 600 }}>
-                      {panel.kind === "grant" ? t.users.grantPrivs : t.users.revokePrivs}：{selected.user}@{selected.host}
+                      {panel.kind === "grant" ? t.users.grantPrivs : t.users.revokePrivs}：{account(selected)}
                     </div>
                     <div style={{ display: "flex", flexWrap: "wrap", gap: "4px 10px" }}>
-                      {PRIVILEGES.map((p) => (
+                      {PRIVILEGES[kind].map((p) => (
                         <label key={p} style={{ display: "flex", alignItems: "center", gap: 4 }}>
                           <input type="checkbox" checked={privs.includes(p)} onChange={() => togglePriv(p)} />
                           {p}
@@ -285,7 +304,7 @@ export default function UsersDialog({ connected, initialConnectionId, onClose }:
                       ))}
                     </div>
                     <label>
-                      {t.users.targetLabel}
+                      {kind === "postgres" ? t.users.pgTargetLabel : t.users.targetLabel}
                       <input value={object} onChange={(e) => setObject(e.target.value)} style={{ width: "100%" }} />
                     </label>
                     {panel.kind === "grant" && (

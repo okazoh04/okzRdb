@@ -1,7 +1,15 @@
 // Rust 側 (src-tauri/src/db/mod.rs など) の構造体と対応させる
 
-/** 接続先の DB の種類（Rust の `DbKind`）。今は MariaDB だけ */
-export type DbKind = "mariadb";
+/** 接続先の DB の種類（Rust の `DbKind`） */
+export type DbKind = "mariadb" | "postgres";
+
+/** 種類ごとの既定のポート */
+export const DEFAULT_PORT: Record<DbKind, number> = { mariadb: 3306, postgres: 5432 };
+
+/** 識別子を引用符で囲む（MariaDB はバッククォート、PostgreSQL は二重引用符） */
+export function quoteIdent(kind: DbKind, name: string): string {
+  return kind === "postgres" ? `"${name.replace(/"/g, '""')}"` : "`" + name.replace(/`/g, "``") + "`";
+}
 
 /** 接続先の環境区分。操作ポリシーの列を決める */
 export type EnvironmentTier = "production" | "staging" | "development";
@@ -18,7 +26,8 @@ export interface ConnectionConfig {
   username: string;
   /** 平文で持つのは UI 内だけ。保存時はバックエンドが暗号化する */
   password: string;
-  /** 省略時の既定データベース（空なら指定なし） */
+  /** MariaDB では既定のデータベース（空なら指定なし）。PostgreSQL では接続するデータベース（空なら postgres）。
+   *  PostgreSQL のツリーの 2 段目（Selection.database）はスキーマ */
   database: string | null;
   tls: boolean;
   /** null なら直接接続。値があれば SSH トンネル経由（host / port は SSH サーバーから見た DB の位置） */

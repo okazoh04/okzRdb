@@ -3,6 +3,7 @@ import type { MouseEvent } from "react";
 import { api, errorText } from "./api";
 import { ENV_COLOR, loadPolicy } from "./policy";
 import { LOCALES, useI18n } from "./i18n";
+import { quoteIdent } from "./types";
 import type { ConnectionConfig, Selection } from "./types";
 import About from "./components/About";
 import ConnectionForm from "./components/ConnectionForm";
@@ -40,7 +41,6 @@ const QUERY_LOG_MAX = 500;
 type SubTab = "data" | "query";
 
 // 識別子をバッククォートで囲む（初期のクエリに使う）
-const quoteIdent = (s: string) => "`" + s.replace(/`/g, "``") + "`";
 
 // 開いているタブはテーブル単位。タブの識別子
 const tabKey = (s: Selection) => `${s.connectionId}::${s.database ?? ""}::${s.table ?? ""}`;
@@ -346,7 +346,9 @@ export default function App() {
                   const key = tabKey(tab);
                   const isActive = key === activeKey;
                   const sub = subTabs[key] ?? "data";
-                  const env = connections.find((c) => c.id === tab.connectionId)?.environment ?? "development";
+                  const tabConn = connections.find((c) => c.id === tab.connectionId);
+                  const env = tabConn?.environment ?? "development";
+                  const kind = tabConn?.kind ?? "mariadb";
                   const pane = (show: boolean): React.CSSProperties => ({
                     display: isActive && show ? "flex" : "none",
                     flex: 1,
@@ -369,7 +371,8 @@ export default function App() {
                           connectionId={tab.connectionId}
                           database={tab.database ?? ""}
                           environment={env}
-                          initialQuery={`SELECT * FROM ${quoteIdent(tab.database ?? "")}.${quoteIdent(tab.table ?? "")} LIMIT 100;`}
+                          kind={kind}
+                          initialQuery={`SELECT * FROM ${quoteIdent(kind, tab.database ?? "")}.${quoteIdent(kind, tab.table ?? "")} LIMIT 100;`}
                           onLog={(entry) => setQueryLog((prev) => [...prev, entry].slice(-QUERY_LOG_MAX))}
                         />
                       </div>
