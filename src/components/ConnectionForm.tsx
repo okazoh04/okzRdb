@@ -5,8 +5,10 @@ import { api, errorText } from "../api";
 import { ENVIRONMENT_TIERS, envLabel } from "../policy";
 import { useI18n } from "../i18n";
 import { DEFAULT_PORT } from "../types";
-import type { ConnectionConfig, DbKind, EnvironmentTier, SshConfig } from "../types";
+import type { ConnectionConfig, ConnectProgress, DbKind, EnvironmentTier, SshConfig } from "../types";
 import { overlayClose } from "../lib/overlayClose";
+import { withConnectProgress } from "../lib/connectProgress";
+import ConnectSteps from "./ConnectSteps";
 
 const EMPTY: ConnectionConfig = {
   id: "",
@@ -64,6 +66,8 @@ export default function ConnectionForm({ initial, onSaved, onClose }: Props) {
   const [ssh, setSsh] = useState<SshConfig>(initial?.ssh ?? EMPTY_SSH);
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
+  // テスト接続の段階（テスト中と失敗したときに出す。成功したら消す）
+  const [progress, setProgress] = useState<ConnectProgress | null>(null);
 
   const set = <K extends keyof ConnectionConfig>(key: K, value: ConnectionConfig[K]) =>
     setForm((f) => ({ ...f, [key]: value }));
@@ -113,8 +117,15 @@ export default function ConnectionForm({ initial, onSaved, onClose }: Props) {
     const err = validate();
     if (err) return setMessage({ ok: false, text: err });
     setBusy(true);
+    setMessage(null);
+    const token = crypto.randomUUID();
     try {
-      const version = await api.testConnection(payload());
+      const version = await withConnectProgress(
+        token,
+        (update) => setProgress((p) => update(p ?? {})),
+        () => api.testConnection(payload(), token),
+      );
+      setProgress(null);
       setMessage({ ok: true, text: tpl(t.conn.testOk, { version }) });
     } catch (e) {
       setMessage({ ok: false, text: errorText(e) });
@@ -269,6 +280,11 @@ export default function ConnectionForm({ initial, onSaved, onClose }: Props) {
           )}
         </Section>
 
+        {progress && (
+          <div style={{ marginBottom: 6 }}>
+            <ConnectSteps sshEnabled={sshOn} kind={form.kind} progress={progress} />
+          </div>
+        )}
         {message && <div className={message.ok ? "form-ok" : "form-error"}>{message.text}</div>}
 
         <div className="modal-actions">

@@ -1,6 +1,6 @@
 [package]
 name = "okzrdb"
-version = "0.21.1"
+version = "0.22.0"
 description = "MariaDB / PostgreSQL GUI Client"
 authors = ["Trievo"]
 license = "MIT"

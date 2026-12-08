@@ -11,6 +11,14 @@ export function quoteIdent(kind: DbKind, name: string): string {
   return kind === "postgres" ? `"${name.replace(/"/g, '""')}"` : "`" + name.replace(/`/g, "``") + "`";
 }
 
+/** DB の種類の表示名 */
+export const DB_KIND_LABEL: Record<DbKind, string> = { mariadb: "MariaDB", postgres: "PostgreSQL" };
+
+/** 接続の段階（Rust の connect.rs の STAGE_*）。SSH トンネル → サーバーへの到達確認 → DB の認証 */
+export type ConnectStage = "ssh" | "tcp" | "db";
+export type ConnectStageStatus = "start" | "ok" | "error";
+export type ConnectProgress = Partial<Record<ConnectStage, ConnectStageStatus>>;
+
 /** 接続先の環境区分。操作ポリシーの列を決める */
 export type EnvironmentTier = "production" | "staging" | "development";
 

@@ -550,6 +550,25 @@ async fn live_ssh_password_and_tofu() {
     // 鍵ファイルもパスワードも空のとき（SSH エージェント）は live_ssh_agent で確かめる
 }
 
+/// SSH はつながるが、SSH サーバーから DB（転送先）に届かないときは、到達確認の段階で原因を返す
+#[tokio::test]
+async fn live_ssh_target_unreachable() {
+    let Some(mut cfg) = ssh_config("okzrdb-test", "", None) else { return };
+    cfg.port = 1; // 何も待ち受けていないポート
+    let err = crate::ssh::open_route(&cfg).await.err().unwrap();
+    assert!(err.starts_with("@@tunnelTargetFailed\u{1f}127.0.0.1:1\u{1f}"), "{err}");
+}
+
+/// 直接接続でも、到達確認の段階で届かないことを返す
+#[tokio::test]
+async fn live_direct_unreachable() {
+    let Some(mut cfg) = ssh_config("okzrdb-test", "", None) else { return };
+    cfg.ssh = None;
+    cfg.port = 1;
+    let err = crate::ssh::open_route(&cfg).await.err().unwrap();
+    assert!(err.starts_with("@@tcpFailed\u{1f}127.0.0.1:1\u{1f}"), "{err}");
+}
+
 #[tokio::test]
 async fn live_ssh_key_and_traffic() {
     let Some(cfg) = ssh_config("", &test_key(), None) else { return };

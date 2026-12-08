@@ -17,7 +17,6 @@ use tokio::sync::Mutex;
 use tokio::task::AbortHandle;
 use tokio::time::timeout;
 
-use crate::db::ConnectionConfig;
 
 const STEP_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -43,6 +42,29 @@ pub struct Tunnel {
     pub local_port: u16,
     pub host_key_fingerprint: String,
     accept_task: AbortHandle,
+    handle: Arc<Mutex<client::Handle<HostKeyCheck>>>,
+    remote_host: String,
+    remote_port: u16,
+}
+
+impl Tunnel {
+    /// SSH サーバーから DB（転送先）へ届くかを、経路（direct-tcpip）を 1 本開いて確かめる。
+    /// 受け付けループは経路を開けなくても黙って閉じるだけなので、ここで原因を返す
+    pub async fn probe(&self) -> Result<(), String> {
+        let target = format!("{}:{}", self.remote_host, self.remote_port);
+        let opened = timeout(STEP_TIMEOUT, async {
+            self.handle
+                .lock()
+                .await
+                .channel_open_direct_tcpip(self.remote_host.clone(), self.remote_port as u32, "127.0.0.1".to_string(), 0)
+                .await
+        })
+        .await
+        .map_err(|_| crate::errcode::coded("tcpTimeout", &[&target]))?
+        .map_err(|e| crate::errcode::coded("tunnelTargetFailed", &[&target, &e.to_string()]))?;
+        let _ = opened.close().await;
+        Ok(())
+    }
 }
 
 impl Drop for Tunnel {
@@ -74,26 +96,28 @@ impl client::Handler for HostKeyCheck {
     }
 }
 
-/// 接続先の経路を決める。SSH なしならそのまま、ありならトンネルを張ってローカルポートを返す
-pub async fn open_route(cfg: &ConnectionConfig) -> Result<(String, u16, Option<Tunnel>), String> {
-    let Some(ssh) = &cfg.ssh else {
-        return Ok((cfg.host.clone(), cfg.port, None));
-    };
-    let tunnel = start(ssh, &cfg.host, cfg.port).await?;
-    Ok(("127.0.0.1".to_string(), tunnel.local_port, Some(tunnel)))
+/// 接続先の経路を決める（結合テスト用。画面からは `connect::open_route` で段階を知らせながら進める）
+#[cfg(test)]
+pub async fn open_route(cfg: &crate::db::ConnectionConfig) -> Result<(String, u16, Option<Tunnel>), String> {
+    let r = crate::connect::open_route(cfg, &crate::connect::Progress::silent()).await?;
+    Ok((r.host, r.port, r.tunnel))
 }
 
-async fn start(ssh: &SshConfig, remote_host: &str, remote_port: u16) -> Result<Tunnel, String> {
+/// SSH で接続・認証し、ローカルの空きポートから remote_host:remote_port への転送を始める
+pub async fn start(ssh: &SshConfig, remote_host: &str, remote_port: u16) -> Result<Tunnel, String> {
     let observed = Arc::new(StdMutex::new(None::<String>));
     let check = HostKeyCheck {
         expected: ssh.host_key_fingerprint.clone(),
         observed: observed.clone(),
     };
 
-    let tcp = timeout(STEP_TIMEOUT, TcpStream::connect((ssh.host.as_str(), ssh.port)))
+    // 全アドレス（IPv4 / IPv6）へ並行に試す（届かない IPv6 で待たされないため）
+    let tcp = crate::connect::connect_tcp(&ssh.host, ssh.port, STEP_TIMEOUT)
         .await
-        .map_err(|_| crate::errcode::coded("sshTimeout", &[]))?
-        .map_err(|e| crate::errcode::coded("sshConnectFailed", &[&e.to_string()]))?;
+        .map_err(|e| match e {
+            crate::connect::TcpError::Timeout => crate::errcode::coded("sshTimeout", &[]),
+            crate::connect::TcpError::Failed(m) => crate::errcode::coded("sshConnectFailed", &[&m]),
+        })?;
 
     let config = Arc::new(client::Config::default());
     let mut handle = match timeout(STEP_TIMEOUT, client::connect_stream(config, tcp, check)).await {
@@ -148,6 +172,8 @@ async fn start(ssh: &SshConfig, remote_host: &str, remote_port: u16) -> Result<T
 
     let remote_host = remote_host.to_string();
     let handle = Arc::new(Mutex::new(handle));
+    let shared = handle.clone();
+    let target_host = remote_host.clone();
     let accept_task = tokio::spawn(async move {
         loop {
             let Ok((tcp, peer)) = listener.accept().await else { break };
@@ -176,6 +202,9 @@ async fn start(ssh: &SshConfig, remote_host: &str, remote_port: u16) -> Result<T
         local_port,
         host_key_fingerprint,
         accept_task: accept_task.abort_handle(),
+        handle: shared,
+        remote_host: target_host,
+        remote_port,
     })
 }
 

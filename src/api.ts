@@ -10,7 +10,9 @@ export const api = {
   saveConnection: (config: ConnectionConfig) =>
     invoke<ConnectionConfig>("save_connection", { config }),
   removeConnection: (connectionId: string) => invoke<void>("remove_connection", { connectionId }),
-  testConnection: (config: ConnectionConfig) => invoke<string>("test_connection", { config }),
+  /** token は段階の知らせ（connect-progress）を見分ける値。connect は接続 ID を使う */
+  testConnection: (config: ConnectionConfig, token: string) =>
+    invoke<string>("test_connection", { config, token }),
   connect: (connectionId: string) => invoke<void>("connect", { connectionId }),
   disconnect: (connectionId: string) => invoke<void>("disconnect", { connectionId }),
   listDatabases: (connectionId: string) => invoke<string[]>("list_databases", { connectionId }),

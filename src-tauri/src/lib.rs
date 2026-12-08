@@ -1,4 +1,5 @@
 mod commands;
+mod connect;
 mod crypto;
 mod db;
 mod errcode;

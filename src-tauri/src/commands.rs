@@ -5,13 +5,13 @@ use std::collections::BTreeMap;
 
 use std::path::PathBuf;
 
-use tauri::State;
+use tauri::{AppHandle, State};
 
 use crate::db::{
     self, ConnectionConfig, ObjectCounts, ObjectList, QueryResult, SharedSession, TransferResult, UserAccount,
 };
 use crate::policy::{self, Level, Op, Policy};
-use crate::ssh;
+use crate::connect::{self, Progress, STAGE_DB};
 use crate::state::AppState;
 use crate::storage;
 
@@ -99,19 +99,22 @@ pub async fn remove_connection(
     storage::save(&state.data_dir, &state.key, &list)
 }
 
-/// 接続テスト（接続は残さず、サーバーバージョンを返す）。保存前の確認に使う
+/// 接続テスト（接続は残さず、サーバーバージョンを返す）。保存前の確認に使う。
+/// 段階は `token` を付けて `connect-progress` で知らせる
 #[tauri::command]
-pub async fn test_connection(config: ConnectionConfig) -> Result<String, String> {
-    let (host, port, tunnel) = ssh::open_route(&config).await?;
-    let result = db::test_connection(&config, &host, port).await;
-    drop(tunnel);
+pub async fn test_connection(app: AppHandle, config: ConnectionConfig, token: String) -> Result<String, String> {
+    let p = Progress::new(app, token);
+    let route = connect::open_route(&config, &p).await?;
+    let result = p.step(STAGE_DB, db::test_connection(&config, &route.host, route.port)).await;
+    drop(route);
     result
 }
 
 /// 保存済みの接続設定で接続する。SSH 経由なら先にトンネルを張る。
-/// 初回の SSH 接続で見つかったホストキーは、接続設定に記録する
+/// 初回の SSH 接続で見つかったホストキーは、接続設定に記録する。
+/// 段階は接続 ID を token にして `connect-progress` で知らせる
 #[tauri::command]
-pub async fn connect(state: State<'_, AppState>, connection_id: String) -> Result<(), String> {
+pub async fn connect(app: AppHandle, state: State<'_, AppState>, connection_id: String) -> Result<(), String> {
     let config = state
         .connections
         .lock()
@@ -121,8 +124,9 @@ pub async fn connect(state: State<'_, AppState>, connection_id: String) -> Resul
         .cloned()
         .ok_or_else(|| crate::errcode::coded("connectionNotFound", &[&connection_id]))?;
 
-    let (host, port, tunnel) = ssh::open_route(&config).await?;
-    let session = db::open(&config, &host, port).await?;
+    let p = Progress::new(app, connection_id.clone());
+    let connect::Route { host, port, tunnel } = connect::open_route(&config, &p).await?;
+    let session = p.step(STAGE_DB, db::open(&config, &host, port)).await?;
 
     if let (Some(t), Some(ssh_cfg)) = (&tunnel, &config.ssh) {
         if ssh_cfg.host_key_fingerprint.is_none() {

@@ -6,7 +6,9 @@ import type { OperationKey } from "../policy";
 import { useI18n } from "../i18n";
 import type { Messages } from "../i18n";
 import { useGuard } from "../PolicyGuard";
-import type { ConnectionConfig, EnvironmentTier, ObjectCounts, ObjectList, Selection } from "../types";
+import type { ConnectionConfig, ConnectProgress, EnvironmentTier, ObjectCounts, ObjectList, Selection } from "../types";
+import { withConnectProgress } from "../lib/connectProgress";
+import ConnectSteps from "./ConnectSteps";
 import ConfirmDialog from "./ConfirmDialog";
 import ContextMenu from "./ContextMenu";
 import { overlayClose } from "../lib/overlayClose";
@@ -148,6 +150,8 @@ export default function Sidebar({
   const [tables, setTables] = useState<Record<string, string[]>>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [connecting, setConnecting] = useState<string | null>(null);
+  // 接続の段階（接続中と、接続に失敗したときに出す。つながったら消す）
+  const [progress, setProgress] = useState<Record<string, ConnectProgress>>({});
   const [connMenu, setConnMenu] = useState<{ id: string; x: number; y: number } | null>(null);
   const [confirmRemove, setConfirmRemove] = useState<ConnectionConfig | null>(null);
   const [mode, setModeState] = useState<TreeMode>(loadMode);
@@ -197,7 +201,12 @@ export default function Sidebar({
     setConnecting(c.id);
     try {
       if (!connectedIds.has(c.id)) {
-        await api.connect(c.id);
+        await withConnectProgress(
+          c.id,
+          (update) => setProgress((p) => ({ ...p, [c.id]: update(p[c.id] ?? {}) })),
+          () => api.connect(c.id),
+        );
+        setProgress(({ [c.id]: _done, ...rest }) => rest);
         onConnected(c.id);
       }
       const list = await api.listDatabases(c.id);
@@ -528,10 +537,15 @@ export default function Sidebar({
                 />
               )}
 
-              {errors[c.id] && (
+              {(progress[c.id] || errors[c.id]) && (
                 <div
                   style={{ padding: "4px 10px", background: "var(--bg3)", color: "var(--red)", fontSize: 11, wordBreak: "break-all" }}
                 >
+                  {progress[c.id] && (
+                    <div style={{ marginBottom: errors[c.id] ? 4 : 0 }}>
+                      <ConnectSteps sshEnabled={!!c.ssh} kind={c.kind} progress={progress[c.id]} />
+                    </div>
+                  )}
                   {errors[c.id]}
                 </div>
               )}

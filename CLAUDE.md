@@ -82,6 +82,7 @@ React UI
 | `db/mariadb/mod.rs` | MariaDB の `Session` 実装（`MariaDb`。中身は `MySqlPool`）。各メソッドは下の 4 つのファイルの関数を呼ぶだけ |
 | `db/mariadb/query.rs` | 接続（`MySqlConnectOptions`）、接続テスト、一覧取得、SQL 実行、セル値の JSON 化、テーブルの表示と行の書き込み。接続先の host/port は引数で受ける（SSH 経由ならトンネルのローカルポート） |
 | `db/postgres/*` | PostgreSQL の実装（`Postgres`。中身は `PgPool`）。`query`・`transfer`・`objects`・`users` の分け方は MariaDB と同じ。下の「PostgreSQL（v0.20.0）」を参照 |
+| `connect.rs` | 接続の段階（SSH トンネル → サーバー到達確認 → DB 認証）を進め、`connect-progress` イベントで画面へ知らせる（`Progress`）。TCP の接続 `connect_tcp` は全アドレスへ並行に試す |
 | `ssh.rs` | SSH トンネル（russh 0.46）。`127.0.0.1` の空きポート → サーバー側の DB へ転送。`Tunnel` は Drop で停止。ホストキーは TOFU（初回に記録、変われば拒否） |
 | `storage.rs` | `connections.json` の読み書き。パスワードは暗号化して書き、読むときに復号する |
 | `crypto.rs` | AES-256-GCM。暗号鍵は `key.bin`（0600）。暗号化済みは `enc:` で始まる Base64 |
@@ -118,6 +119,11 @@ React UI
 - オブジェクト: `list_objects` / `count_objects` / `show_definition` / `drop_object`
 - ユーザー: `list_users` / `show_grants` / `create_user` / `drop_user` / `grant_privileges` / `revoke_privileges`
 - ポリシー: `get_policy` / `set_policy`
+
+**接続の段階（v0.22.0。okzMongo v0.10.0 と同じ形）**: `connect` / `test_connection` は「SSH トンネル（設定があれば）→ サーバー到達確認 → DB 認証」の順に進め、段階ごとに `connect-progress`（`{ token, stage: ssh|tcp|db, status: start|ok|error }`）を出す。token は `connect` では接続 ID、テスト接続では画面が作る一時的な値。画面は `lib/connectProgress.ts` の `withConnectProgress` で受け、`components/ConnectSteps.tsx` で ✓ ✗ … ○ の行にする（サイドバーの接続行の下と接続フォーム。つながったら消す）。
+- 失敗の原因は、okzMongo のような「原因の分類＋詳細の折りたたみ」ではなく、これまでのエラー（`errcode` の種類と引数。原因のエラー文を含む）をそのまま出す。okzRdb はエラーを種類で訳す仕組みが先にあり、文に原因が入っているため。
+- **到達確認**: 直接接続では `connect_tcp` で DB サーバーに TCP でつなぎ、**届いたアドレス（IP）を DB の接続に渡す**（sqlx はアドレスを順に試すので、届かない IPv6 で止まるため。TLS はホスト名を検証しない設定なので IP でよい）。SSH 経由では `Tunnel::probe` で SSH サーバーから DB への経路（direct-tcpip）を 1 本開いて確かめる（受け付けループは経路を開けなくても黙って閉じるため。届かなければ `tunnelTargetFailed`）。
+- **IPv6 の不具合（v0.22.0 で修正）**: 以前は SSH サーバーへの接続が `TcpStream::connect` で、名前解決の結果を順に試していた。IPv6 のアドレスが返るが届かないホスト（例：AAAA レコードはあるが経路の無いサーバー）では、IPv4 を試す前に 10 秒のタイムアウトで失敗していた。OpenSSH は `AddressFamily inet` などで避けているので、ssh コマンドではつながる。今は SSH サーバーにも DB にも、全アドレスへ並行に試す `connect_tcp` を使う。
 
 **SSH の扱い**: `ConnectionConfig.ssh` が `Some` ならトンネル経由。`connect` で初めて見たホストキーを接続設定に記録する。記録済みと違えば `HOST_KEY_CHANGED` で接続を拒否する。ホストキーのリセットはフォームの「リセット」で行う。認証は鍵ファイル → パスワード → SSH エージェント（`SSH_AUTH_SOCK`）の順（okzMongo と同じ順番。v0.19.0）。エージェントは鍵を順に試し、秘密鍵はエージェントの外に出さない（署名だけを頼む）。`live_ssh_agent` がテスト用の ssh-agent を起動して確かめる。
 
@@ -163,6 +169,7 @@ React UI
 | `components/QueryLogPanel.tsx` | クエリ履歴（時刻・結果・所要時間・接続/DB・クエリ） |
 | `lib/sqlOperation.ts` | 文の先頭キーワードから操作（読み取り／queryWrite／queryDdl）を判定。簡易判定で、DB の権限の代わりにはならない |
 | `components/Sidebar.tsx` | 接続 → DB → テーブルのツリー。接続・切断・編集・削除。切断・保存時は一覧キャッシュを捨てる |
+| `components/ConnectSteps.tsx` / `lib/connectProgress.ts` | 接続の段階の表示と、`connect-progress` の受け取り |
 | `components/ConnectionForm.tsx` | 接続追加・編集のモーダル。テスト接続と保存。`ENV_LABEL`（環境名の表示） |
 | `index.css` | 配色（Catppuccin Mocha の CSS 変数）と共通部品 |
 
@@ -224,7 +231,7 @@ Linux デスクトップ（Tauri）の共通ルールに従う。`~/.claude/CLAU
 
 ### バージョニング
 
-`major.minor.patch`。不具合修正・内部整理は patch、小規模な機能追加は minor、大規模な改訂は major。`package.json`・`src-tauri/Cargo.toml`・`src-tauri/tauri.conf.json` の 3 か所を揃えて上げる。現在は `0.21.1`（ダイアログの入力欄で文字を選ぶとダイアログが閉じる不具合を直した）。
+`major.minor.patch`。不具合修正・内部整理は patch、小規模な機能追加は minor、大規模な改訂は major。`package.json`・`src-tauri/Cargo.toml`・`src-tauri/tauri.conf.json` の 3 か所を揃えて上げる。現在は `0.22.0`（接続の段階の表示と、届かない IPv6 で SSH・DB の接続が止まる不具合の修正）。
 
 ### Git
 
@@ -244,6 +251,7 @@ Linux デスクトップ（Tauri）の共通ルールに従う。`~/.claude/CLAU
 - PostgreSQL（v0.20.0）。全機能を `Session` で実装し、PostgreSQL 17 に当てる結合テスト（`live_tests_pg.rs`。SSH 経由を含む）で確認。画面は接続フォームの種類の選択、ユーザー画面（ホストなし・権限と対象の形）、クエリパッドの判定を出し分ける
 - 接続の追加・編集・削除、テスト接続、`connections.json` への保存（パスワードは AES-256-GCM で暗号化）
 - SSH トンネル経由の接続（鍵ファイル・パスワード・SSH エージェント、ホストキーの TOFU）。鍵ファイルは手入力のほか「参照...」で選べる（v0.21.0。入力済みのパスか `~/.ssh` から開く）
+- 接続の段階の表示（v0.22.0。SSH トンネル → サーバー到達確認 → DB 認証）。到達確認は全アドレスへ並行に試す（届かない IPv6 で止まらない）
 - テーブルの中身の表示（50 行ずつ、前後のページ送り。`fetch_table_page` は `SHOW COLUMNS` で列名を取り、0 件でも見出しを出す）
 - 行の追加・編集・削除。編集は表の中で行う（✎ でその行のセルが入力欄になり、✔ か Enter で保存、✕ か Esc で取り消し）。追加は表の先頭に入力行を出す。行は主キーで特定する。判定は `TableView.tsx` の `guarded()`。変更の計算は `lib/rowDraft.ts`
 - テーブルの全件エクスポート・インポート（NDJSON。`db/mariadb/transfer.rs`。件数の上限なし。インポートはポリシーの「インポート」で判定）
