@@ -223,7 +223,7 @@ Linux デスクトップ（Tauri）の共通ルールに従う。`~/.claude/CLAU
 
 ### バージョニング
 
-`major.minor.patch`。不具合修正・内部整理は patch、小規模な機能追加は minor、大規模な改訂は major。`package.json`・`src-tauri/Cargo.toml`・`src-tauri/tauri.conf.json` の 3 か所を揃えて上げる。現在は `0.20.0`（PostgreSQL を足した）。
+`major.minor.patch`。不具合修正・内部整理は patch、小規模な機能追加は minor、大規模な改訂は major。`package.json`・`src-tauri/Cargo.toml`・`src-tauri/tauri.conf.json` の 3 か所を揃えて上げる。現在は `0.21.0`（SSH の鍵ファイルを参照ボタンで選べるようにした）。
 
 ### Git
 
@@ -242,7 +242,7 @@ Linux デスクトップ（Tauri）の共通ルールに従う。`~/.claude/CLAU
 - MariaDB 接続（sqlx）、一覧取得、SQL 実行、セル値の JSON 化
 - PostgreSQL（v0.20.0）。全機能を `Session` で実装し、PostgreSQL 17 に当てる結合テスト（`live_tests_pg.rs`。SSH 経由を含む）で確認。画面は接続フォームの種類の選択、ユーザー画面（ホストなし・権限と対象の形）、クエリパッドの判定を出し分ける
 - 接続の追加・編集・削除、テスト接続、`connections.json` への保存（パスワードは AES-256-GCM で暗号化）
-- SSH トンネル経由の接続（鍵ファイル・パスワード・SSH エージェント、ホストキーの TOFU）
+- SSH トンネル経由の接続（鍵ファイル・パスワード・SSH エージェント、ホストキーの TOFU）。鍵ファイルは手入力のほか「参照...」で選べる（v0.21.0。入力済みのパスか `~/.ssh` から開く）
 - テーブルの中身の表示（50 行ずつ、前後のページ送り。`fetch_table_page` は `SHOW COLUMNS` で列名を取り、0 件でも見出しを出す）
 - 行の追加・編集・削除。編集は表の中で行う（✎ でその行のセルが入力欄になり、✔ か Enter で保存、✕ か Esc で取り消し）。追加は表の先頭に入力行を出す。行は主キーで特定する。判定は `TableView.tsx` の `guarded()`。変更の計算は `lib/rowDraft.ts`
 - テーブルの全件エクスポート・インポート（NDJSON。`db/mariadb/transfer.rs`。件数の上限なし。インポートはポリシーの「インポート」で判定）

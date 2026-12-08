@@ -103,6 +103,7 @@ const ja = {
     sshUser: "SSH ユーザー",
     sshPassword: "SSH パスワード",
     keyFile: "鍵ファイル（任意）",
+    browseFile: "参照...",
     sshAuthHint: "鍵ファイル → パスワードの順に使います。どちらも空なら SSH エージェント（SSH_AUTH_SOCK）の鍵を使います。",
     hostKey: "ホストキー",
     hostKeyUnrecorded: "未記録（初回接続時に記録されます）",

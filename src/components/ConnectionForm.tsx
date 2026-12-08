@@ -1,4 +1,6 @@
 import { useState } from "react";
+import { open } from "@tauri-apps/plugin-dialog";
+import { homeDir, join } from "@tauri-apps/api/path";
 import { api, errorText } from "../api";
 import { ENVIRONMENT_TIERS, envLabel } from "../policy";
 import { useI18n } from "../i18n";
@@ -69,6 +71,16 @@ export default function ConnectionForm({ initial, onSaved, onClose }: Props) {
     setForm((f) => ({ ...f, kind, port: f.port === DEFAULT_PORT[f.kind] ? DEFAULT_PORT[kind] : f.port }));
   const setSshField = <K extends keyof SshConfig>(key: K, value: SshConfig[K]) =>
     setSsh((s) => ({ ...s, [key]: value }));
+  // 鍵ファイルを選ぶ。~/.ssh は隠しフォルダでたどりにくいので、入力済みのパスか ~/.ssh から開く
+  const browseKeyFile = async () => {
+    const home = await homeDir();
+    const current = ssh.keyFile.trim();
+    const defaultPath = current
+      ? current.startsWith("~/") ? await join(home, current.slice(2)) : current
+      : await join(home, ".ssh");
+    const path = await open({ multiple: false, directory: false, defaultPath });
+    if (typeof path === "string") setSshField("keyFile", path);
+  };
 
   function validate(): string | null {
     if (!form.name.trim()) return t.conn.valName;
@@ -229,12 +241,17 @@ export default function ConnectionForm({ initial, onSaved, onClose }: Props) {
                 />
               </Field>
               <Field label={t.conn.keyFile}>
-                <input
-                  placeholder="~/.ssh/id_ed25519"
-                  value={ssh.keyFile}
-                  onChange={(e) => setSshField("keyFile", e.target.value)}
-                  style={{ width: "100%" }}
-                />
+                <div className="field-inline">
+                  <input
+                    placeholder="~/.ssh/id_ed25519"
+                    value={ssh.keyFile}
+                    onChange={(e) => setSshField("keyFile", e.target.value)}
+                    style={{ flex: 1 }}
+                  />
+                  <button type="button" onClick={browseKeyFile} style={{ flexShrink: 0 }}>
+                    {t.conn.browseFile}
+                  </button>
+                </div>
               </Field>
               <div className="field-hint">{t.conn.sshAuthHint}</div>
               <Field label={t.conn.hostKey}>
