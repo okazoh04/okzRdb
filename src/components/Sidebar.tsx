@@ -9,6 +9,7 @@ import { useGuard } from "../PolicyGuard";
 import type { ConnectionConfig, EnvironmentTier, ObjectCounts, ObjectList, Selection } from "../types";
 import ConfirmDialog from "./ConfirmDialog";
 import ContextMenu from "./ContextMenu";
+import { overlayClose } from "../lib/overlayClose";
 
 type Props = {
   connections: ConnectionConfig[];
@@ -731,7 +732,7 @@ export default function Sidebar({
       )}
 
       {defView && (
-        <div className="modal-overlay" onClick={() => setDefView(null)}>
+        <div className="modal-overlay" {...overlayClose(() => setDefView(null))}>
           <div className="modal wide" onClick={(e) => e.stopPropagation()}>
             <div className="modal-head">
               <span className="modal-title">{defView.title}</span>

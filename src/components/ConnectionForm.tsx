@@ -6,6 +6,7 @@ import { ENVIRONMENT_TIERS, envLabel } from "../policy";
 import { useI18n } from "../i18n";
 import { DEFAULT_PORT } from "../types";
 import type { ConnectionConfig, DbKind, EnvironmentTier, SshConfig } from "../types";
+import { overlayClose } from "../lib/overlayClose";
 
 const EMPTY: ConnectionConfig = {
   id: "",
@@ -135,7 +136,7 @@ export default function ConnectionForm({ initial, onSaved, onClose }: Props) {
   }
 
   return (
-    <div className="modal-overlay" onClick={onClose}>
+    <div className="modal-overlay" {...overlayClose(onClose)}>
       <div className="modal" onClick={(e) => e.stopPropagation()}>
         <div className="modal-head">
           <span className="modal-title">{initial ? t.conn.titleEdit : t.conn.titleNew}</span>

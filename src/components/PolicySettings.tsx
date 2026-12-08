@@ -14,6 +14,7 @@ import { useI18n } from "../i18n";
 import { loadImportCommitRows, parseCommitRows, saveImportCommitRows } from "../lib/settings";
 import type { OperationKey, PermissionLevel, PolicyMatrix } from "../policy";
 import type { EnvironmentTier } from "../types";
+import { overlayClose } from "../lib/overlayClose";
 
 const LEVEL_COLOR: Record<PermissionLevel, string> = {
   allow: "var(--green)",
@@ -47,7 +48,7 @@ export default function PolicySettings({ onClose }: { onClose: () => void }) {
   const cell: React.CSSProperties = { padding: "6px 8px", textAlign: "center" };
 
   return (
-    <div className="modal-overlay" onClick={onClose}>
+    <div className="modal-overlay" {...overlayClose(onClose)}>
       <div className="modal wide" onClick={(e) => e.stopPropagation()}>
         <div className="modal-head">
           <span className="modal-title">{t.settings.title}</span>

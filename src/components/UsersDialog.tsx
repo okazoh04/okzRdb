@@ -4,6 +4,7 @@ import { envLabel } from "../policy";
 import { useI18n } from "../i18n";
 import { useGuard } from "../PolicyGuard";
 import type { ConnectionConfig, DbKind, UserAccount } from "../types";
+import { overlayClose } from "../lib/overlayClose";
 
 type Props = {
   /** 接続中のサーバーだけを選べる */
@@ -191,7 +192,7 @@ export default function UsersDialog({ connected, initialConnectionId, onClose }:
   );
 
   return (
-    <div className="modal-overlay" onClick={onClose}>
+    <div className="modal-overlay" {...overlayClose(onClose)}>
       <div className="modal wide" onClick={(e) => e.stopPropagation()} style={{ width: 800 }}>
         <div className="modal-head">
           <span className="modal-title">{t.users.title}</span>

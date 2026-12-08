@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import type { EnvironmentTier } from "../types";
 import { ENV_COLOR, envLabel } from "../policy";
 import { useI18n } from "../i18n";
+import { overlayClose } from "../lib/overlayClose";
 
 type Props = {
   title: string;
@@ -29,7 +30,7 @@ export default function ConfirmDialog({
 }: Props) {
   const { t } = useI18n();
   return (
-    <div className="modal-overlay" onClick={onCancel}>
+    <div className="modal-overlay" {...overlayClose(onCancel)}>
       <div className="modal narrow" onClick={(e) => e.stopPropagation()}>
         <div className="modal-head">
           <span className="modal-title">{title}</span>

@@ -206,6 +206,7 @@ React UI
 - okzMongo にあって okzRdb に入れていないもの（v0.18.0 で判断）：DB 名の変更、テーブルのコピーと貼り付け、DB とテーブルの作成。MariaDB では SQL（`RENAME TABLE`・`CREATE TABLE ... LIKE`・`CREATE DATABASE`）で簡単にできるため後回し。
 - ⚙ の画面は okzMongo では「ポリシー設定」だけだが、okzRdb では題名を「設定」にし、「ポリシー設定」と「インポート」の欄を並べる（インポートのコミット間隔を置く場所が要るため。v0.17.0）。
 - 外側の余白（padding）を取ると、地色の違いで窓の周りに枠のような線が見える。このため余白は使わない。
+- ダイアログの背景（`modal-overlay`）のクリックで閉じるときは `lib/overlayClose.ts` の `overlayClose(閉じる処理)` を使う。押した場所と離した場所の両方が背景のときだけ閉じる（入力欄の文字をドラッグで選んで外で離すと、背景の click が出て閉じてしまうため。v0.21.1）。
 
 Linux デスクトップ（Tauri）の共通ルールに従う。`~/.claude/CLAUDE.md` の「デザインルール: Linux デスクトップアプリ（Tauri）」を参照。
 - Catppuccin Mocha 系のダークテーマ。色は `src/index.css` の `:root` の変数だけを使う。
@@ -223,7 +224,7 @@ Linux デスクトップ（Tauri）の共通ルールに従う。`~/.claude/CLAU
 
 ### バージョニング
 
-`major.minor.patch`。不具合修正・内部整理は patch、小規模な機能追加は minor、大規模な改訂は major。`package.json`・`src-tauri/Cargo.toml`・`src-tauri/tauri.conf.json` の 3 か所を揃えて上げる。現在は `0.21.0`（SSH の鍵ファイルを参照ボタンで選べるようにした）。
+`major.minor.patch`。不具合修正・内部整理は patch、小規模な機能追加は minor、大規模な改訂は major。`package.json`・`src-tauri/Cargo.toml`・`src-tauri/tauri.conf.json` の 3 か所を揃えて上げる。現在は `0.21.1`（ダイアログの入力欄で文字を選ぶとダイアログが閉じる不具合を直した）。
 
 ### Git
 
