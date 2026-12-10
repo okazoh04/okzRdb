@@ -115,6 +115,8 @@ export interface ObjectList {
   routines: { name: string; kind: "PROCEDURE" | "FUNCTION" }[];
   triggers: string[];
   events: string[];
+  /** 読めなかった種類のエラー文（その種類の一覧は空） */
+  errors: string[];
 }
 
 /** DB ごとのオブジェクト件数 */

@@ -170,6 +170,8 @@ pub struct ObjectList {
     pub routines: Vec<Routine>,
     pub triggers: Vec<String>,
     pub events: Vec<String>,
+    /// 読めなかった種類のエラー文（その種類の一覧は空）。すべて読めれば空
+    pub errors: Vec<String>,
 }
 
 /// DB ごとの件数（簡易モードの表示に使う）

@@ -11,47 +11,72 @@ fn es<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
 }
 
-pub async fn list_objects(pool: &MySqlPool, database: &str) -> Result<ObjectList, String> {
-    let views: Vec<String> = sqlx::query_scalar(
-        "SELECT CAST(TABLE_NAME AS CHAR) FROM information_schema.VIEWS WHERE TABLE_SCHEMA = ? ORDER BY TABLE_NAME",
-    )
-    .bind(database)
-    .fetch_all(pool)
-    .await
-    .map_err(es)?;
+/// サーバーが返したエラーなら `errors` に足して空の一覧にする（接続の切断などはそのまま失敗にする）。
+/// システムテーブルが古いサーバー（mariadb-upgrade をしていない）では、ルーチンだけが読めないことがあり、
+/// その 1 種類のために、読める種類まで見られなくなるのを防ぐ
+fn rows_or_note<T>(result: Result<Vec<T>, sqlx::Error>, errors: &mut Vec<String>) -> Result<Vec<T>, String> {
+    match result {
+        Ok(rows) => Ok(rows),
+        Err(e @ sqlx::Error::Database(_)) => {
+            errors.push(es(e));
+            Ok(Vec::new())
+        }
+        Err(e) => Err(es(e)),
+    }
+}
 
-    let routines: Vec<Routine> = sqlx::query_as::<_, (String, String)>(
-        "SELECT CAST(ROUTINE_NAME AS CHAR), CAST(ROUTINE_TYPE AS CHAR) FROM information_schema.ROUTINES \
-         WHERE ROUTINE_SCHEMA = ? ORDER BY ROUTINE_TYPE, ROUTINE_NAME",
-    )
-    .bind(database)
-    .fetch_all(pool)
-    .await
-    .map_err(es)?
+pub async fn list_objects(pool: &MySqlPool, database: &str) -> Result<ObjectList, String> {
+    let mut errors = Vec::new();
+
+    let views: Vec<String> = rows_or_note(
+        sqlx::query_scalar(
+            "SELECT CAST(TABLE_NAME AS CHAR) FROM information_schema.VIEWS WHERE TABLE_SCHEMA = ? ORDER BY TABLE_NAME",
+        )
+        .bind(database)
+        .fetch_all(pool)
+        .await,
+        &mut errors,
+    )?;
+
+    let routines: Vec<Routine> = rows_or_note(
+        sqlx::query_as::<_, (String, String)>(
+            "SELECT CAST(ROUTINE_NAME AS CHAR), CAST(ROUTINE_TYPE AS CHAR) FROM information_schema.ROUTINES \
+             WHERE ROUTINE_SCHEMA = ? ORDER BY ROUTINE_TYPE, ROUTINE_NAME",
+        )
+        .bind(database)
+        .fetch_all(pool)
+        .await,
+        &mut errors,
+    )?
     .into_iter()
     .map(|(name, kind)| Routine { name, kind })
     .collect();
 
-    let triggers: Vec<String> = sqlx::query_scalar(
-        "SELECT CAST(TRIGGER_NAME AS CHAR) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = ? ORDER BY TRIGGER_NAME",
-    )
-    .bind(database)
-    .fetch_all(pool)
-    .await
-    .map_err(es)?;
+    let triggers: Vec<String> = rows_or_note(
+        sqlx::query_scalar(
+            "SELECT CAST(TRIGGER_NAME AS CHAR) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = ? ORDER BY TRIGGER_NAME",
+        )
+        .bind(database)
+        .fetch_all(pool)
+        .await,
+        &mut errors,
+    )?;
 
-    let events: Vec<String> = sqlx::query_scalar(
-        "SELECT CAST(EVENT_NAME AS CHAR) FROM information_schema.EVENTS WHERE EVENT_SCHEMA = ? ORDER BY EVENT_NAME",
-    )
-    .bind(database)
-    .fetch_all(pool)
-    .await
-    .map_err(es)?;
+    let events: Vec<String> = rows_or_note(
+        sqlx::query_scalar(
+            "SELECT CAST(EVENT_NAME AS CHAR) FROM information_schema.EVENTS WHERE EVENT_SCHEMA = ? ORDER BY EVENT_NAME",
+        )
+        .bind(database)
+        .fetch_all(pool)
+        .await,
+        &mut errors,
+    )?;
 
-    Ok(ObjectList { views, routines, triggers, events })
+    Ok(ObjectList { views, routines, triggers, events, errors })
 }
 
-/// 全 DB の件数を 4 回の集計で取る（DB を開く前から、簡易モードで件数を出すため）
+/// 全 DB の件数を 4 回の集計で取る（DB を開く前から、簡易モードで件数を出すため）。
+/// 読めない種類は件数なしにする（理由は list_objects が返す）
 pub async fn count_objects(pool: &MySqlPool) -> Result<BTreeMap<String, ObjectCounts>, String> {
     let mut out: BTreeMap<String, ObjectCounts> = BTreeMap::new();
     let sources = [
@@ -61,10 +86,10 @@ pub async fn count_objects(pool: &MySqlPool) -> Result<BTreeMap<String, ObjectCo
         ("SELECT CAST(EVENT_SCHEMA AS CHAR), COUNT(*) FROM information_schema.EVENTS GROUP BY EVENT_SCHEMA", 3),
     ];
     for (sql, which) in sources {
-        let rows = sqlx::query_as::<_, (String, i64)>(sql)
-            .fetch_all(pool)
-            .await
-            .map_err(es)?;
+        let rows = rows_or_note(
+            sqlx::query_as::<_, (String, i64)>(sql).fetch_all(pool).await,
+            &mut Vec::new(),
+        )?;
         for (db, n) in rows {
             let c = out.entry(db).or_default();
             let n = n.max(0) as u64;

@@ -381,6 +381,7 @@ async fn live_objects() {
     assert_eq!(routines, vec![("f", "FUNCTION"), ("p", "PROCEDURE")]);
     assert_eq!(l.triggers, vec!["tr"]);
     assert_eq!(l.events, vec!["ev"]);
+    assert!(l.errors.is_empty(), "{:?}", l.errors);
 
     let c = objects::count_objects(&pool).await.unwrap();
     let c = &c[&d];
@@ -400,6 +401,29 @@ async fn live_objects() {
     let l = objects::list_objects(&pool, &d).await.unwrap();
     assert!(l.views.is_empty() && l.routines.is_empty() && l.triggers.is_empty() && l.events.is_empty());
     assert!(objects::show_definition(&pool, &d, "table", "t").await.is_err());
+}
+
+/// mysql.proc が古い形のサーバー（mariadb-upgrade をしていない）でも、ルーチン以外は読める。
+/// サーバー全体のシステムテーブルを壊すので、普段は走らせない。使い捨てのサーバーに対して
+/// `cargo test live_objects_old_proc -- --ignored` で走らせる
+#[tokio::test]
+#[ignore = "mysql.proc を壊すので、使い捨てのサーバーでだけ走らせる"]
+async fn live_objects_old_proc() {
+    let Some((pool, d)) = setup("old_proc").await else { return };
+    run(&pool, Some(&d), "CREATE TABLE t (id INT PRIMARY KEY, n INT)").await;
+    run(&pool, Some(&d), "CREATE VIEW v AS SELECT id FROM t").await;
+    run(&pool, Some(&d), "CREATE TRIGGER tr BEFORE INSERT ON t FOR EACH ROW SET NEW.n = 1").await;
+    run(&pool, None, "ALTER TABLE mysql.proc DROP COLUMN aggregate").await;
+
+    assert_eq!(db::list_tables(&pool, &d).await.unwrap(), vec!["t", "v"]);
+    let l = objects::list_objects(&pool, &d).await.unwrap();
+    assert_eq!((l.views, l.triggers), (vec!["v".to_string()], vec!["tr".to_string()]));
+    assert!(l.routines.is_empty());
+    assert_eq!(l.errors.len(), 1, "{:?}", l.errors);
+    assert!(l.errors[0].contains("mysql.proc"), "{:?}", l.errors);
+
+    let c = objects::count_objects(&pool).await.unwrap();
+    assert_eq!((c[&d].views, c[&d].routines, c[&d].triggers), (1, 0, 1));
 }
 
 #[tokio::test]

@@ -82,6 +82,11 @@ function ObjectGroups({
   ];
   return (
     <>
+      {list.errors.map((e, i) => (
+        <div key={i} style={{ fontSize: 11, color: "var(--red)", padding: "2px 6px", wordBreak: "break-all" }}>
+          {e}
+        </div>
+      ))}
       {groups
         .filter((g) => g.items.length > 0)
         .map((g) => (

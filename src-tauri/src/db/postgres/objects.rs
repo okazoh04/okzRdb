@@ -42,7 +42,7 @@ pub async fn list_objects(pool: &PgPool, schema: &str) -> Result<ObjectList, Str
             .fetch_all(pool)
             .await
             .map_err(es)?;
-    Ok(ObjectList { views, routines, triggers, events: Vec::new() })
+    Ok(ObjectList { views, routines, triggers, events: Vec::new(), errors: Vec::new() })
 }
 
 /// 全スキーマの件数（一覧と同じ数え方。引数違いの関数・テーブル違いのトリガーは名前で 1 つ）
