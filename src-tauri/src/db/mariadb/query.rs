@@ -147,7 +147,7 @@ async fn run_on(conn: &mut MySqlConnection, sql: &str) -> Result<QueryResult, St
                     break;
                 }
                 let cells: Vec<serde_json::Value> =
-                    (0..row.len()).map(|i| decode_cell(&row, i)).collect();
+                    (0..row.len()).map(|i| crate::db::exact_for_js(decode_cell(&row, i))).collect();
                 bytes += cells.iter().map(approx_size).sum::<usize>();
                 rows.push(cells);
             }
@@ -161,6 +161,7 @@ async fn run_on(conn: &mut MySqlConnection, sql: &str) -> Result<QueryResult, St
         affected_rows: affected,
         elapsed_ms: started.elapsed().as_millis(),
         truncated,
+        edit: None,
     })
 }
 
@@ -404,6 +405,15 @@ fn reject_binary(values: &BTreeMap<String, Option<String>>, binary: &[String]) -
         Some(c) => Err(crate::errcode::coded("binaryNotEditable", &[c])),
         None => Ok(()),
     }
+}
+
+pub async fn table_shape(pool: &MySqlPool, database: &str, table: &str) -> Result<crate::db::editable::TableShape, String> {
+    let meta = meta_of(pool, database, table).await?;
+    Ok(crate::db::editable::TableShape {
+        columns: meta.defs.iter().map(|(n, _)| n.clone()).collect(),
+        binary_columns: meta.binary_columns(),
+        row_key: meta.row_key,
+    })
 }
 
 async fn meta_of(pool: &MySqlPool, database: &str, table: &str) -> Result<TableMeta, String> {

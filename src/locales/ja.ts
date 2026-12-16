@@ -157,6 +157,7 @@ const ja = {
     importFile: "ファイル",
   },
   query: {
+    readOnlyHint: "表示のみ（1 つのテーブルの列を、主キーの列を含めてそのまま取ると、ここで編集できます）",
     subData: "データ",
     subQuery: "クエリ",
     placeholder: "SELECT * FROM テーブル名 LIMIT 100;\nUPDATE テーブル名 SET 列 = 値 WHERE 条件;",

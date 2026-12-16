@@ -132,7 +132,7 @@ async fn live_lists_and_types() {
     let expect = [
         ("id", json!(1)),
         ("i_neg", json!(-5)),
-        ("u_big", json!(18446744073709551615u64)),
+        ("u_big", json!("18446744073709551615")),
         ("tiny", json!(127)),
         ("yr", json!(2024)),
         ("f", json!(1.5)),
@@ -770,4 +770,33 @@ async fn live_ssh_agent() {
     let err = crate::ssh::open_route(&cfg).await.err().unwrap();
     assert!(err.contains("sshAgentUnavailable"), "{err}");
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// クエリの結果の編集：書き込み先が決まり、その指し方で行を更新できる（大きな整数のキーも丸めない）
+#[tokio::test]
+async fn live_query_result_edit() {
+    let Some((pool, d)) = setup("edit").await else { return };
+    run(&pool, Some(&d), "CREATE TABLE t (id BIGINT PRIMARY KEY, name VARCHAR(20))").await;
+    run(&pool, Some(&d), "INSERT INTO t VALUES (9007199254740992, 'a'), (9007199254740993, 'b')").await;
+    run(&pool, Some(&d), "CREATE VIEW v AS SELECT * FROM t").await;
+    let (host, port) = target().unwrap();
+    let session = crate::db::open(&config(&password()), &host, port).await.unwrap();
+    let kind = DbKind::Mariadb;
+
+    let sql = "SELECT name, id FROM t WHERE name = 'b'";
+    let r = session.execute(Some(&d), sql).await.unwrap();
+    assert_eq!(r.rows, vec![vec![json!("b"), json!("9007199254740993")]]);
+    let e = crate::db::editable::edit_target(&*session, kind, Some(&d), sql, &r).await.unwrap();
+    assert_eq!((e.database.as_str(), e.table.as_str(), e.columns.join(",")), (d.as_str(), "t", "name,id".to_string()));
+    let key = by_key(&[("id", r.rows[0][1].as_str())]);
+    assert_eq!(session.update_row(&e.database, &e.table, &key, &map(&[("name", Some("c"))])).await.unwrap(), 1);
+    let r = session.execute(Some(&d), "SELECT name FROM t ORDER BY id").await.unwrap();
+    assert_eq!(r.rows, vec![vec![json!("a")], vec![json!("c")]]);
+
+    // キーが無い・ビュー（キーを持たない）・DB を選んでいないときは編集できない
+    for (db, sql) in [(Some(d.as_str()), "SELECT name FROM t"), (Some(d.as_str()), "SELECT * FROM v"), (None, sql)] {
+        let r = session.execute(Some(&d), sql).await.unwrap();
+        assert_eq!(crate::db::editable::edit_target(&*session, kind, db, sql, &r).await, None, "{sql}");
+    }
+    session.close().await;
 }

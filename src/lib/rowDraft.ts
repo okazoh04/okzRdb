@@ -1,5 +1,7 @@
 // 行の編集（表の中の入力欄）で使う、入力状態と変更の計算
 
+import type { RowRef } from "../types";
+
 export type CellValue = string | number | boolean | null;
 
 /** 1 セル分の入力状態 */
@@ -48,4 +50,14 @@ export function collectChanges(
     if (next !== before) out[col] = next;
   });
   return out;
+}
+
+/** キーの列の値で行を指す */
+export function keyRef(columns: string[], keyColumns: string[], row: CellValue[]): RowRef {
+  const values: Record<string, string | null> = {};
+  for (const col of keyColumns) {
+    const v = row[columns.indexOf(col)] ?? null;
+    values[col] = v === null ? null : String(v);
+  }
+  return { kind: "key", values };
 }

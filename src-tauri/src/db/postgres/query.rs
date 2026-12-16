@@ -160,7 +160,7 @@ pub(crate) async fn run_on(conn: &mut PgConnection, sql: &str) -> Result<QueryRe
                     truncated = true;
                     break;
                 }
-                let cells: Vec<serde_json::Value> = (0..row.len()).map(|i| decode_cell(&row, i)).collect();
+                let cells: Vec<serde_json::Value> = (0..row.len()).map(|i| crate::db::exact_for_js(decode_cell(&row, i))).collect();
                 bytes += cells
                     .iter()
                     .map(|v| match v {
@@ -174,7 +174,7 @@ pub(crate) async fn run_on(conn: &mut PgConnection, sql: &str) -> Result<QueryRe
     }
     drop(stream);
 
-    Ok(QueryResult { columns, rows, affected_rows: affected, elapsed_ms: started.elapsed().as_millis(), truncated })
+    Ok(QueryResult { columns, rows, affected_rows: affected, elapsed_ms: started.elapsed().as_millis(), truncated, edit: None })
 }
 
 /// 1 セルを JSON 値に写す。テキスト形式（raw_sql）で読んだ行が前提。
@@ -430,6 +430,15 @@ fn reject_binary(values: &BTreeMap<String, Option<String>>, meta: &TableMeta) ->
         Some(c) => Err(crate::errcode::coded("binaryNotEditable", &[c])),
         None => Ok(()),
     }
+}
+
+pub async fn table_shape(pool: &PgPool, schema: &str, table: &str) -> Result<crate::db::editable::TableShape, String> {
+    let meta = meta_of(pool, schema, table).await?;
+    Ok(crate::db::editable::TableShape {
+        columns: meta.defs.iter().map(|d| d.name.clone()).collect(),
+        binary_columns: meta.binary_columns(),
+        row_key: meta.row_key,
+    })
 }
 
 async fn meta_of(pool: &PgPool, schema: &str, table: &str) -> Result<TableMeta, String> {

@@ -464,11 +464,14 @@ pub async fn execute_query(
     database: Option<String>,
     sql: String,
 ) -> Result<QueryResult, String> {
-    if let Some(op) = policy::sql_operation(&sql, connection_kind(&state, &connection_id).await?) {
+    let kind = connection_kind(&state, &connection_id).await?;
+    if let Some(op) = policy::sql_operation(&sql, kind) {
         enforce(&state, &connection_id, op).await?;
     }
     let session = get_session(&state, &connection_id).await?;
-    session.execute(database.as_deref(), &sql).await
+    let mut result = session.execute(database.as_deref(), &sql).await?;
+    result.edit = db::editable::edit_target(&*session, kind, database.as_deref(), &sql, &result).await;
+    Ok(result)
 }
 
 /// 接続とトンネルを閉じる（トンネルは Drop で止まる）

@@ -78,6 +78,7 @@ React UI
 | `state.rs` | `AppState`（接続 ID → `SharedSession`（開いている接続）、保存済みの接続設定、データフォルダ、暗号鍵） |
 | `commands.rs` | フロントから呼ばれるコマンド。薄く保ち、ロジックは `db/` / `storage.rs` に置く。DB には `Session` トレイトだけで触る |
 | `db/mod.rs` | DB の種類によらない窓口。`DbKind`・`ConnectionConfig`・共通の結果の型（`QueryResult`・`TablePage`・`RowKey`・`RowRef`・`TransferResult`・`ObjectList`・`UserAccount` など）・上限の定数、`Session` トレイト、種類で振り分ける `test_connection` / `open`、行キーの選び方 `choose_row_key` |
+| `db/editable.rs` | クエリの結果を編集できるかの判定（`edit_target`）。SQL の形と、結果の列・テーブルのキーを調べる |
 | `db/ndjson.rs` | NDJSON の入出力の DB によらない部分（1 行ずつの読み取りと列の検査 `Rows`、`$binary`、まとめる行数 `batch_limit`、途中のコミット `Commits`） |
 | `db/mariadb/mod.rs` | MariaDB の `Session` 実装（`MariaDb`。中身は `MySqlPool`）。各メソッドは下の 4 つのファイルの関数を呼ぶだけ |
 | `db/mariadb/query.rs` | 接続（`MySqlConnectOptions`）、接続テスト、一覧取得、SQL 実行、セル値の JSON 化、テーブルの表示と行の書き込み。接続先の host/port は引数で受ける（SSH 経由ならトンネルのローカルポート） |
@@ -129,7 +130,7 @@ React UI
 
 **保存先**: `app_data_dir()`（Linux では `~/.local/share/info.okazoh.okzrdb/`）に `connections.json` と `key.bin`。鍵を失うと保存済みパスワードは復号できない。`key.bin` が壊れている場合は作り直さず起動を止める。
 
-**値の変換（`db/mariadb/query.rs` の `decode_cell`）**: 型名で振り分けて JSON 値にする。整数（YEAR を含む）は数値、浮動小数は数値、BIT は base64 文字列、それ以外（DECIMAL・DATETIME・JSON・TEXT など）は文字列。読めない型は `<型名>` と表示する。
+**値の変換（`db/mariadb/query.rs` の `decode_cell`）**: 型名で振り分けて JSON 値にする。整数（YEAR を含む）は数値（画面へ渡す `run_on` では、2^53 以上を `exact_for_js` で文字列にする。JavaScript の数値で丸まり、キーが別の行を指すため。v0.25.0）、浮動小数は数値、BIT は base64 文字列、それ以外（DECIMAL・DATETIME・JSON・TEXT など）は文字列。読めない型は `<型名>` と表示する。
 - **テキストプロトコル（`sqlx::raw_sql`）で読んだ行が前提**。バイナリプロトコル（`sqlx::query`）では DATETIME などが文字列で届かない。エクスポート・ダンプも `raw_sql` で読む。
 - sqlx の型の照合は YEAR・BIT・DECIMAL などを受け付けないため、`try_get_unchecked` で読む。
 - **sqlx は照合順序が `_bin` の文字列列（JSON 型を含む）を BLOB・VARBINARY と名付ける**（文字セットを公開していないので見分けられない）。このため BLOB・BINARY 系は中身で決める：正しい UTF-8 で制御文字（タブ・改行を除く）がなければ文字列、そうでなければ base64（`bytes_as_text`）。接続は utf8mb4 なので、文字列で書き戻しても同じバイト列になる。エクスポートも同じ規則で、文字列にならない値だけ `{"$binary": ...}` にする。
@@ -161,6 +162,7 @@ React UI
 | `i18n.ts` / `I18nProvider.tsx` / `locales/*.ts` | 多言語。言語の一覧、辞書の選択、保存、ブラウザの言語の判定 |
 | `components/TableView.tsx` | テーブルの中身（50 行ずつ）と、表の中での行の追加・編集・削除。判定は `guarded()` |
 | `lib/useSqlAssist.tsx` / `lib/sqlAssist.ts` | SQL の入力補完（WHERE 欄とクエリパッドで共通）。前者が補完元の取得（30 秒キャッシュ）・キー操作・表示（okzMongo の `useContentAssist` と同じ操作）、後者が構文の読み取りと候補の生成（DB の種類で引用符・キーワード・関数を変える） |
+| `components/RowCellEditor.tsx` | 表の中の入力欄（テーブル表示とクエリの結果で共通） |
 | `lib/rowDraft.ts` | 表の中の編集で、変更された列の計算 |
 | `components/PolicySettings.tsx` | ポリシー設定画面（タイトルバーの ⚙）。保存で `set_policy` に送る |
 | `components/ConfirmDialog.tsx` | 「警告」の操作の確認ダイアログ |
@@ -232,7 +234,7 @@ Linux デスクトップ（Tauri）の共通ルールに従う。`~/.claude/CLAU
 
 ### バージョニング
 
-`major.minor.patch`。不具合修正・内部整理は patch、小規模な機能追加は minor、大規模な改訂は major。`package.json`・`src-tauri/Cargo.toml`・`src-tauri/tauri.conf.json` の 3 か所を揃えて上げる。現在は `0.24.0`（クエリパッドの入力補完）。
+`major.minor.patch`。不具合修正・内部整理は patch、小規模な機能追加は minor、大規模な改訂は major。`package.json`・`src-tauri/Cargo.toml`・`src-tauri/tauri.conf.json` の 3 か所を揃えて上げる。現在は `0.25.0`（クエリの結果を表の中で編集できる。2^53 以上の整数を丸めない）。
 
 ### Git
 
@@ -260,6 +262,7 @@ Linux デスクトップ（Tauri）の共通ルールに従う。`~/.claude/CLAU
 - DB のダンプ・リストア（ZIP。`schema/<表>.sql`（SHOW CREATE TABLE）と `data/<表>.ndjson`。リストアは無いテーブルだけ作り、データを追加する。ポリシーの「DB リストア」で判定）
 - ツリーの簡易／詳細モード（サイドバーヘッダーの切り替え。表示の好みなので localStorage `okzrdb-tree-mode` に保存、既定は簡易）。簡易はテーブルだけで、DB 行に件数を出す。詳細はテーブルの下にビュー・プロシージャ・関数・トリガー・イベントを並べ、クリックで定義を読み取り専用で表示する。サーバーが読めない種類（mariadb-upgrade をしていないサーバーのルーチンなど。エラー 1558）は空にして、エラー文を `ObjectList.errors` で返し、詳細モードの一覧の上に出す（v0.22.1）。オブジェクトの削除は、詳細モードの ✕ で行う（ポリシーの「オブジェクトの削除」で判定。警告は確認ダイアログ）。作成・変更は未実装（SQL エディタで行う方針）。
 - ユーザーと権限（タイトルバーの人のアイコン）。作成・削除・権限の付与と取り消しは、ポリシー操作「アカウントの変更」（`accountChange`。既定：本番は禁止、検証は警告、開発は許可）で判定する。権限は一覧（`PRIVILEGES`）からだけ選べ、対象は `*.*` ／ `db.*` ／ `db.テーブル` のみ受け付ける。ユーザー名・パスワードは文字列リテラルとしてエスケープする（`literal`）。テストあり
+- クエリの結果の編集（v0.25.0）。`SELECT 列 FROM 1 つのテーブル [WHERE・ORDER BY・LIMIT]` で、列をそのまま取り、キーの列（主キーか NOT NULL の UNIQUE。バイナリは不可）が結果に含まれるときだけ、`QueryResult.edit` に書き込み先が入り ✎ が出る。式・別名（AS）・JOIN・集計・行のハッシュしか無いテーブルは表示のみ。更新は `update_row` を通るので、ポリシーもデータタブと同じ。保存したら同じ SELECT で読み直す。行の追加・削除はデータタブで行う
 - クエリパッドの入力補完（v0.24.0）。FROM・JOIN などの後ろはテーブル名、それ以外はその文で使われているテーブルの列名・キーワード・関数。「別名.」「テーブル名.」の後ろは列名、「DB名.」の後ろはテーブル名
 - クエリパッド（タブの「クエリ」。`execute_query` で SQL を実行。文の先頭キーワードで読み取り／queryWrite／queryDdl を判定：`lib/sqlOperation.ts`）と、クエリ履歴パネル（下の帯の「クエリ履歴」。直近 500 件）
 - 環境別ポリシー：設定画面、「警告」の確認ダイアログ、「禁止」のバックエンドでの強制（v0.9.0）

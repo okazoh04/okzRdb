@@ -126,7 +126,7 @@ async fn live_pg_lists_and_types() {
     let expect = [
         ("id", json!(1)),
         ("i_neg", json!(-5)),
-        ("big", json!(9223372036854775807i64)),
+        ("big", json!("9223372036854775807")),
         ("small", json!(32767)),
         ("f", json!(1.5)),
         ("d", json!(2.25)),
@@ -488,5 +488,34 @@ async fn live_pg_ssh() {
     let session = crate::db::open(&cfg, &host, port).await.unwrap();
     let r = session.execute(None, "SELECT current_database(), length(repeat('x', 3000000))").await.unwrap();
     assert_eq!(r.rows[0], vec![json!("okzrdb_test"), json!(3000000)]);
+    session.close().await;
+}
+
+/// クエリの結果の編集：書き込み先が決まり、その指し方で行を更新できる（大きな整数のキーも丸めない）
+#[tokio::test]
+async fn live_pg_query_result_edit() {
+    let Some((pool, d)) = setup("edit").await else { return };
+    run(&pool, Some(&d), "CREATE TABLE t (id BIGINT PRIMARY KEY, name VARCHAR(20))").await;
+    run(&pool, Some(&d), "INSERT INTO t VALUES (9007199254740992, 'a'), (9007199254740993, 'b')").await;
+    run(&pool, Some(&d), "CREATE VIEW v AS SELECT * FROM t").await;
+    let (host, port) = target().unwrap();
+    let session = crate::db::open(&config(&password()), &host, port).await.unwrap();
+    let kind = DbKind::Postgres;
+
+    let sql = "SELECT name, id FROM t WHERE name = 'b'";
+    let r = session.execute(Some(&d), sql).await.unwrap();
+    assert_eq!(r.rows, vec![vec![json!("b"), json!("9007199254740993")]]);
+    let e = crate::db::editable::edit_target(&*session, kind, Some(&d), sql, &r).await.unwrap();
+    assert_eq!((e.database.as_str(), e.table.as_str(), e.columns.join(",")), (d.as_str(), "t", "name,id".to_string()));
+    let key = by_key(&[("id", r.rows[0][1].as_str())]);
+    assert_eq!(session.update_row(&e.database, &e.table, &key, &map(&[("name", Some("c"))])).await.unwrap(), 1);
+    let r = session.execute(Some(&d), "SELECT name FROM t ORDER BY id").await.unwrap();
+    assert_eq!(r.rows, vec![vec![json!("a")], vec![json!("c")]]);
+
+    // キーが無い・ビュー（キーを持たない）・DB を選んでいないときは編集できない
+    for (db, sql) in [(Some(d.as_str()), "SELECT name FROM t"), (Some(d.as_str()), "SELECT * FROM v"), (None, sql)] {
+        let r = session.execute(Some(&d), sql).await.unwrap();
+        assert_eq!(crate::db::editable::edit_target(&*session, kind, db, sql, &r).await, None, "{sql}");
+    }
     session.close().await;
 }

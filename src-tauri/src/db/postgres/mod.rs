@@ -53,6 +53,10 @@ impl Session for Postgres {
         query::list_columns(&self.pool, database, table).await
     }
 
+    async fn table_shape(&self, database: &str, table: &str) -> Result<crate::db::editable::TableShape, String> {
+        query::table_shape(&self.pool, database, table).await
+    }
+
     async fn execute(&self, database: Option<&str>, sql: &str) -> Result<QueryResult, String> {
         query::execute(&self.pool, database, sql).await
     }

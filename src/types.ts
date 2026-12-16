@@ -70,6 +70,18 @@ export interface QueryResult {
   elapsedMs: number;
   /** 行数の上限で打ち切ったか */
   truncated: boolean;
+  /** 表の中で編集できるときの書き込み先。編集できない結果（JOIN・集計・キーの列がない、など）なら null */
+  edit: EditTarget | null;
+}
+
+/** クエリの結果の書き込み先 */
+export interface EditTarget {
+  database: string;
+  table: string;
+  /** 結果の列（順番どおり）に当たる、テーブルの列名 */
+  columns: string[];
+  rowKey: RowKey;
+  binaryColumns: string[];
 }
 
 /** テーブルの 1 ページ分（閲覧用） */

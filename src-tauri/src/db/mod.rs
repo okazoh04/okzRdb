@@ -8,6 +8,7 @@
 //! 2. `db/<種類>/mod.rs` に `test_connection` と、`Session` を実装した型を返す `open` を作る
 //! 3. 下の `test_connection` / `open` の `match` に 1 行ずつ足す（足し忘れはコンパイルエラーになる）
 
+pub mod editable;
 pub mod mariadb;
 pub mod ndjson;
 pub mod postgres;
@@ -74,6 +75,33 @@ pub struct QueryResult {
     pub affected_rows: Option<u64>,
     pub elapsed_ms: u128,
     pub truncated: bool,
+    /// 結果を表の中で編集できるときの書き込み先（判定は editable.rs。コマンドが実行後に入れる）
+    pub edit: Option<EditTarget>,
+}
+
+/// クエリの結果の書き込み先
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EditTarget {
+    pub database: String,
+    pub table: String,
+    /// 結果の列（順番どおり）に当たる、テーブルの列名
+    pub columns: Vec<String>,
+    pub row_key: RowKey,
+    pub binary_columns: Vec<String>,
+}
+
+/// 画面（JavaScript）の数値で正確に表せない整数（絶対値が 2^53 以上）を、文字列にする。
+/// 丸めた値でキーを組み立てると、別の行を変えてしまうため
+pub(crate) fn exact_for_js(v: serde_json::Value) -> serde_json::Value {
+    const LIMIT: u64 = 1 << 53;
+    let too_big = match &v {
+        serde_json::Value::Number(n) => {
+            n.as_i64().map(i64::unsigned_abs).or_else(|| n.as_u64()).is_some_and(|x| x >= LIMIT)
+        }
+        _ => false,
+    };
+    if too_big { serde_json::Value::from(v.to_string()) } else { v }
 }
 
 /// 行の特定方法。主キー → NOT NULL の UNIQUE キー → 行の全列のハッシュ、の順に選ぶ
@@ -194,7 +222,7 @@ pub struct UserAccount {
 /// 開いている 1 つの接続（中身はプールなど、DB ごとに違う）。コマンドはこのトレイトだけを使う。
 ///
 /// 値の約束（どの DB でも同じにする。画面はこれを前提にしている）
-/// - セルの値は JSON：整数・浮動小数は数値、真偽値（PostgreSQL の boolean）は真偽値、バイナリは base64 の文字列、
+/// - セルの値は JSON：整数・浮動小数は数値（2^53 以上の整数は文字列。`exact_for_js`）、真偽値（PostgreSQL の boolean）は真偽値、バイナリは base64 の文字列、
 ///   それ以外は文字列、NULL は null
 /// - 行の書き込みの値は文字列（None は NULL）で受け取る
 /// - エラーは `errcode::coded` の形か、DB の生の文
@@ -208,6 +236,8 @@ pub trait Session: Send + Sync {
     async fn list_tables(&self, database: &str) -> Result<Vec<String>, String>;
     /// テーブル・ビューの列名（列の順）。入力補完に使う
     async fn list_columns(&self, database: &str, table: &str) -> Result<Vec<String>, String>;
+    /// テーブルの列・キー・バイナリ列（クエリの結果を編集できるかの判定に使う）
+    async fn table_shape(&self, database: &str, table: &str) -> Result<editable::TableShape, String>;
     /// SQL を実行する。database が Some ならその DB を選んでから実行する。
     /// 結果は MAX_ROWS・MAX_RESULT_BYTES で打ち切る。セッションの状態は次の処理へ漏らさない
     async fn execute(&self, database: Option<&str>, sql: &str) -> Result<QueryResult, String>;

@@ -7,10 +7,11 @@ import { useI18n } from "../i18n";
 import type { OperationKey } from "../policy";
 import type { DbKind, EnvironmentTier, RowRef, TablePage } from "../types";
 import { keyColumns } from "../types";
-import { collectChanges, initFields, isTruncated } from "../lib/rowDraft";
+import { collectChanges, initFields, keyRef } from "../lib/rowDraft";
 import type { CellValue, Field } from "../lib/rowDraft";
 import { useSqlAssist } from "../lib/useSqlAssist";
 import ConfirmDialog from "./ConfirmDialog";
+import RowCellEditor, { RowEditActions } from "./RowCellEditor";
 import { loadImportCommitRows, parseCommitRows } from "../lib/settings";
 
 const PAGE_SIZE = 50;
@@ -118,13 +119,7 @@ export default function TableView({ connectionId, environment, database, table, 
     if (page?.rowKey.kind === "rowHash") {
       return { kind: "hash", hash: page.rowHashes?.[rowIndex] ?? "" };
     }
-    const values: Record<string, string | null> = {};
-    for (const col of keyCols) {
-      const idx = page?.columns.indexOf(col) ?? -1;
-      const v = idx >= 0 ? row[idx] : null;
-      values[col] = v === null ? null : String(v);
-    }
-    return { kind: "key", values };
+    return keyRef(page?.columns ?? [], keyCols, row);
   }
 
   function startInsert() {
@@ -232,60 +227,24 @@ export default function TableView({ connectionId, environment, database, table, 
     }
   }
 
-  // 表の中の入力欄（1 セル分）。キーの列と切り詰めた値は、既存の行では編集できない。
-  // バイナリ列は追加でも編集でも触れない（表示の base64 を文字列のまま書くと壊れるため。SQL で編集する）
   function cellEditor(i: number, col: string) {
     if (!editing || !page) return null;
-    const f = editing.fields[i];
-    const isUpdate = editing.kind === "update";
-    const original = isUpdate ? editing.row[i] : null;
-    const binary = page.binaryColumns.includes(col);
-    const locked = binary || (isUpdate && (keyCols.includes(col) || isTruncated(original)));
-    const lockedTitle = binary
-      ? t.table.lockedBinary
-      : isTruncated(original)
-        ? t.table.lockedLong
-        : t.table.lockedKey;
     return (
-      <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
-        <input
-          autoFocus={i === 0}
-          value={f.isNull ? "" : f.value}
-          disabled={f.isNull || locked}
-          placeholder={f.isNull ? t.table.nullLabel : isUpdate || binary ? "" : t.table.defaultHint}
-          title={locked ? lockedTitle : undefined}
-          onChange={(e) => setField(i, { value: e.target.value, isNull: false })}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") saveEditing();
-            if (e.key === "Escape") setEditing(null);
-          }}
-          style={{ width: "100%", minWidth: 80 }}
-        />
-        <label title={t.table.nullTitle} style={{ display: "flex", alignItems: "center", gap: 2, flex: "none", fontSize: 10, color: "var(--text-muted)" }}>
-          <input
-            type="checkbox"
-            checked={f.isNull}
-            disabled={locked}
-            onChange={(e) => setField(i, { isNull: e.target.checked })}
-            style={{ width: 12, height: 12 }}
-          />
-          NULL
-        </label>
-      </div>
+      <RowCellEditor
+        field={editing.fields[i]}
+        mode={editing.kind}
+        original={editing.kind === "update" ? editing.row[i] : null}
+        isKey={keyCols.includes(col)}
+        isBinary={page.binaryColumns.includes(col)}
+        autoFocus={i === 0}
+        onChange={(patch) => setField(i, patch)}
+        onSave={saveEditing}
+        onCancel={() => setEditing(null)}
+      />
     );
   }
 
-  // 編集中の行の操作（保存・取り消し）
-  const editActions = (
-    <>
-      <button className="row-btn" title={t.table.saveTitle} onClick={saveEditing} style={{ color: "var(--green)" }}>
-        ✔
-      </button>
-      <button className="row-btn" title={t.table.cancelTitle} onClick={() => setEditing(null)}>
-        ✕
-      </button>
-    </>
-  );
+  const editActions = <RowEditActions onSave={saveEditing} onCancel={() => setEditing(null)} />;
 
   return (
     <div className="table-view">
