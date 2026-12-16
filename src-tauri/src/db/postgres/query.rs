@@ -269,6 +269,12 @@ pub(crate) async fn column_defs(conn: &mut PgConnection, schema: &str, table: &s
         .collect())
 }
 
+/// テーブル・ビューの列名（列の順）
+pub async fn list_columns(pool: &PgPool, schema: &str, table: &str) -> Result<Vec<String>, String> {
+    let mut conn = pool.acquire().await.map_err(es)?;
+    Ok(column_defs(&mut conn, schema, table).await?.into_iter().map(|d| d.name).collect())
+}
+
 /// 列の型と行の特定方法
 struct TableMeta {
     defs: Vec<ColumnDef>,

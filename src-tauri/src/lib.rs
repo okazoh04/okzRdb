@@ -38,6 +38,7 @@ pub fn run() {
             disconnect,
             list_databases,
             list_tables,
+            list_columns,
             execute_query,
             fetch_table_page,
             export_table,

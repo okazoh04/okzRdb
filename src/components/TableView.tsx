@@ -9,7 +9,7 @@ import type { DbKind, EnvironmentTier, RowRef, TablePage } from "../types";
 import { keyColumns } from "../types";
 import { collectChanges, initFields, isTruncated } from "../lib/rowDraft";
 import type { CellValue, Field } from "../lib/rowDraft";
-import { useWhereAssist } from "../lib/useWhereAssist";
+import { useSqlAssist } from "../lib/useSqlAssist";
 import ConfirmDialog from "./ConfirmDialog";
 import { loadImportCommitRows, parseCommitRows } from "../lib/settings";
 
@@ -44,7 +44,11 @@ export default function TableView({ connectionId, environment, database, table, 
   const [loading, setLoading] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
   const [editing, setEditing] = useState<Editing>(null);
-  const assist = useWhereAssist({ columns: page?.columns ?? [], kind, setValue: setFilterInput });
+  const assist = useSqlAssist<HTMLInputElement>({
+    source: { columns: page?.columns ?? [] },
+    kind,
+    setValue: setFilterInput,
+  });
   const guard = useGuard();
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const [busyText, setBusyText] = useState<string | null>(null);

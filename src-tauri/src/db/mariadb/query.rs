@@ -272,6 +272,15 @@ impl TableMeta {
     }
 }
 
+/// テーブル・ビューの列名（列の順）
+pub async fn list_columns(pool: &MySqlPool, database: &str, table: &str) -> Result<Vec<String>, String> {
+    let rows = sqlx::query(&format!("SHOW COLUMNS FROM {}", target_of(database, table)))
+        .fetch_all(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(rows.iter().map(|r| r.get::<String, _>(0)).collect())
+}
+
 async fn table_meta(conn: &mut MySqlConnection, database: &str, table: &str) -> Result<TableMeta, String> {
     let defs: Vec<(String, String)> = sqlx::query(&format!("SHOW COLUMNS FROM {}", target_of(database, table)))
         .fetch_all(&mut *conn)

@@ -426,6 +426,8 @@ async fn live_objects_old_proc() {
     run(&pool, None, "ALTER TABLE mysql.proc DROP COLUMN aggregate").await;
 
     assert_eq!(db::list_tables(&pool, &d).await.unwrap(), vec!["t", "v"]);
+    assert!(!db::list_columns(&pool, &d, "v").await.unwrap().is_empty());
+    assert!(db::list_columns(&pool, &d, "nope").await.is_err());
     let l = objects::list_objects(&pool, &d).await.unwrap();
     assert_eq!((l.views, l.triggers), (vec!["v".to_string()], vec!["tr".to_string()]));
     assert!(l.routines.is_empty());

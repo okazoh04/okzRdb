@@ -113,7 +113,7 @@ React UI
 
 **現在のコマンド**
 - 接続: `list_connections` / `save_connection` / `remove_connection` / `test_connection` / `connect` / `disconnect`
-- 一覧・表示: `list_databases` / `list_tables` / `fetch_table_page` / `execute_query`
+- 一覧・表示: `list_databases` / `list_tables` / `list_columns` / `fetch_table_page` / `execute_query`
 - 行: `insert_row` / `update_row` / `delete_row`
 - 全件の入出力: `export_table` / `import_table` / `dump_database` / `restore_database`
 - オブジェクト: `list_objects` / `count_objects` / `show_definition` / `drop_object`
@@ -160,7 +160,7 @@ React UI
 | `components/UsersDialog.tsx` | 「ユーザーと権限」画面（タイトルバーの人のアイコン）。接続中のサーバーを選び、ユーザーを選ぶと権限を表示 |
 | `i18n.ts` / `I18nProvider.tsx` / `locales/*.ts` | 多言語。言語の一覧、辞書の選択、保存、ブラウザの言語の判定 |
 | `components/TableView.tsx` | テーブルの中身（50 行ずつ）と、表の中での行の追加・編集・削除。判定は `guarded()` |
-| `lib/useWhereAssist.tsx` / `lib/whereAssist.ts` | WHERE 欄の入力補完。前者がキー操作と表示（okzMongo の `useContentAssist` と同じ操作）、後者が候補の生成（列名・演算子・関数。DB の種類で引用符と関数を変える） |
+| `lib/useSqlAssist.tsx` / `lib/sqlAssist.ts` | SQL の入力補完（WHERE 欄とクエリパッドで共通）。前者が補完元の取得（30 秒キャッシュ）・キー操作・表示（okzMongo の `useContentAssist` と同じ操作）、後者が構文の読み取りと候補の生成（DB の種類で引用符・キーワード・関数を変える） |
 | `lib/rowDraft.ts` | 表の中の編集で、変更された列の計算 |
 | `components/PolicySettings.tsx` | ポリシー設定画面（タイトルバーの ⚙）。保存で `set_policy` に送る |
 | `components/ConfirmDialog.tsx` | 「警告」の操作の確認ダイアログ |
@@ -232,7 +232,7 @@ Linux デスクトップ（Tauri）の共通ルールに従う。`~/.claude/CLAU
 
 ### バージョニング
 
-`major.minor.patch`。不具合修正・内部整理は patch、小規模な機能追加は minor、大規模な改訂は major。`package.json`・`src-tauri/Cargo.toml`・`src-tauri/tauri.conf.json` の 3 か所を揃えて上げる。現在は `0.23.0`（テーブルの一覧を WHERE の条件で絞り込める。入力補完つき）。
+`major.minor.patch`。不具合修正・内部整理は patch、小規模な機能追加は minor、大規模な改訂は major。`package.json`・`src-tauri/Cargo.toml`・`src-tauri/tauri.conf.json` の 3 か所を揃えて上げる。現在は `0.24.0`（クエリパッドの入力補完）。
 
 ### Git
 
@@ -260,6 +260,7 @@ Linux デスクトップ（Tauri）の共通ルールに従う。`~/.claude/CLAU
 - DB のダンプ・リストア（ZIP。`schema/<表>.sql`（SHOW CREATE TABLE）と `data/<表>.ndjson`。リストアは無いテーブルだけ作り、データを追加する。ポリシーの「DB リストア」で判定）
 - ツリーの簡易／詳細モード（サイドバーヘッダーの切り替え。表示の好みなので localStorage `okzrdb-tree-mode` に保存、既定は簡易）。簡易はテーブルだけで、DB 行に件数を出す。詳細はテーブルの下にビュー・プロシージャ・関数・トリガー・イベントを並べ、クリックで定義を読み取り専用で表示する。サーバーが読めない種類（mariadb-upgrade をしていないサーバーのルーチンなど。エラー 1558）は空にして、エラー文を `ObjectList.errors` で返し、詳細モードの一覧の上に出す（v0.22.1）。オブジェクトの削除は、詳細モードの ✕ で行う（ポリシーの「オブジェクトの削除」で判定。警告は確認ダイアログ）。作成・変更は未実装（SQL エディタで行う方針）。
 - ユーザーと権限（タイトルバーの人のアイコン）。作成・削除・権限の付与と取り消しは、ポリシー操作「アカウントの変更」（`accountChange`。既定：本番は禁止、検証は警告、開発は許可）で判定する。権限は一覧（`PRIVILEGES`）からだけ選べ、対象は `*.*` ／ `db.*` ／ `db.テーブル` のみ受け付ける。ユーザー名・パスワードは文字列リテラルとしてエスケープする（`literal`）。テストあり
+- クエリパッドの入力補完（v0.24.0）。FROM・JOIN などの後ろはテーブル名、それ以外はその文で使われているテーブルの列名・キーワード・関数。「別名.」「テーブル名.」の後ろは列名、「DB名.」の後ろはテーブル名
 - クエリパッド（タブの「クエリ」。`execute_query` で SQL を実行。文の先頭キーワードで読み取り／queryWrite／queryDdl を判定：`lib/sqlOperation.ts`）と、クエリ履歴パネル（下の帯の「クエリ履歴」。直近 500 件）
 - 環境別ポリシー：設定画面、「警告」の確認ダイアログ、「禁止」のバックエンドでの強制（v0.9.0）
 - 多言語（v0.15.0。okzMongo と同じ 18 言語）

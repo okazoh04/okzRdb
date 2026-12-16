@@ -173,6 +173,18 @@ pub async fn list_tables(
     session.list_tables(&database).await
 }
 
+/// テーブル・ビューの列名を取得する（入力補完用）
+#[tauri::command]
+pub async fn list_columns(
+    state: State<'_, AppState>,
+    connection_id: String,
+    database: String,
+    table: String,
+) -> Result<Vec<String>, String> {
+    let session = get_session(&state, &connection_id).await?;
+    session.list_columns(&database, &table).await
+}
+
 /// テーブルの 1 ページを取得する（閲覧専用。ポリシーの対象外）。filter は WHERE の条件
 #[tauri::command]
 pub async fn fetch_table_page(

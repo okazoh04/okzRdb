@@ -49,6 +49,10 @@ impl Session for Postgres {
         query::list_tables(&self.pool, database).await
     }
 
+    async fn list_columns(&self, database: &str, table: &str) -> Result<Vec<String>, String> {
+        query::list_columns(&self.pool, database, table).await
+    }
+
     async fn execute(&self, database: Option<&str>, sql: &str) -> Result<QueryResult, String> {
         query::execute(&self.pool, database, sql).await
     }

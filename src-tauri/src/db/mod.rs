@@ -206,6 +206,8 @@ pub trait Session: Send + Sync {
     // ── 一覧・表示 ──
     async fn list_databases(&self) -> Result<Vec<String>, String>;
     async fn list_tables(&self, database: &str) -> Result<Vec<String>, String>;
+    /// テーブル・ビューの列名（列の順）。入力補完に使う
+    async fn list_columns(&self, database: &str, table: &str) -> Result<Vec<String>, String>;
     /// SQL を実行する。database が Some ならその DB を選んでから実行する。
     /// 結果は MAX_ROWS・MAX_RESULT_BYTES で打ち切る。セッションの状態は次の処理へ漏らさない
     async fn execute(&self, database: Option<&str>, sql: &str) -> Result<QueryResult, String>;

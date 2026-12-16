@@ -4,6 +4,7 @@ import { opLabel } from "../policy";
 import { useI18n } from "../i18n";
 import { useGuard } from "../PolicyGuard";
 import { sqlOperation } from "../lib/sqlOperation";
+import { useSqlAssist } from "../lib/useSqlAssist";
 import type { DbKind, EnvironmentTier, QueryResult } from "../types";
 import type { QueryLogEntry } from "./QueryLogPanel";
 
@@ -33,6 +34,7 @@ export default function QueryPad({ connectionId, database, environment, kind, in
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const guard = useGuard();
+  const assist = useSqlAssist<HTMLTextAreaElement>({ source: { connectionId, database }, kind, setValue: setQuery });
 
   async function execute() {
     const sql = query.trim();
@@ -104,9 +106,13 @@ export default function QueryPad({ connectionId, database, environment, kind, in
       >
         <div style={{ fontSize: 11, color: "var(--yellow)" }}>{database}</div>
         <textarea
+          ref={assist.ref}
           value={query}
-          onChange={(e) => setQuery(e.target.value)}
+          spellCheck={false}
+          onChange={assist.onInput}
+          onBlur={assist.close}
           onKeyDown={(e) => {
+            if (assist.onKeyDown(e)) return;
             if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
               e.preventDefault();
               void run();
@@ -127,6 +133,7 @@ export default function QueryPad({ connectionId, database, environment, kind, in
             boxSizing: "border-box",
           }}
         />
+        {assist.dropdown}
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
           <button className="primary" onClick={() => void run()} disabled={loading}>
             {loading ? "…" : t.common.run}

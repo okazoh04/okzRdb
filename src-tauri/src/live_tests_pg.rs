@@ -118,6 +118,8 @@ async fn live_pg_lists_and_types() {
     assert!(pg::list_schemas(&pool).await.unwrap().contains(&s));
     assert!(!pg::list_schemas(&pool).await.unwrap().iter().any(|n| n.starts_with("pg_toast")));
     assert_eq!(pg::list_tables(&pool, &s).await.unwrap(), vec!["types", "v"]);
+    assert_eq!(pg::list_columns(&pool, &s, "v").await.unwrap(), vec!["id"]);
+    assert!(pg::list_columns(&pool, &s, "nope").await.is_err());
 
     let r = run(&pool, Some(&s), "SELECT * FROM types").await;
     let row: BTreeMap<_, _> = r.columns.iter().cloned().zip(r.rows[0].iter().cloned()).collect();
