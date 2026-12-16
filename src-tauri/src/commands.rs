@@ -173,18 +173,19 @@ pub async fn list_tables(
     session.list_tables(&database).await
 }
 
-/// テーブルの 1 ページを取得する（閲覧専用。ポリシーの対象外）
+/// テーブルの 1 ページを取得する（閲覧専用。ポリシーの対象外）。filter は WHERE の条件
 #[tauri::command]
 pub async fn fetch_table_page(
     state: State<'_, AppState>,
     connection_id: String,
     database: String,
     table: String,
+    filter: Option<String>,
     offset: u64,
     limit: u64,
 ) -> Result<db::TablePage, String> {
     let session = get_session(&state, &connection_id).await?;
-    session.fetch_table_page(&database, &table, offset, limit).await
+    session.fetch_table_page(&database, &table, filter.as_deref(), offset, limit).await
 }
 
 /// 行を追加する。values は列名と値（None は NULL）。書き込みのポリシーはフロント側で判定する

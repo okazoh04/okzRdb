@@ -1,6 +1,7 @@
 // 基準の辞書。キーの一覧はここが正で、他の言語の型はこの形（Messages = typeof ja）に合わせる
 const ja = {
   common: {
+    search: "検索",
     ok: "OK",
     cancel: "キャンセル",
     close: "閉じる",
@@ -261,6 +262,7 @@ const ja = {
   },
   // Rust 側や入力チェックのエラー。引数は {0} {1} の位置で入る
   errors: {
+    whereSingle: "絞り込みに書けるのは 1 つの条件だけです（「;」で別の文はつなげません）",
     notConnected: "接続 {0} は開かれていません",
     connectionNotFound: "接続 {0} が見つかりません",
     policyBlocked: "{0}環境では「{1}」は禁止されています",

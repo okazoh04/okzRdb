@@ -342,6 +342,24 @@ pub fn sql_operation(sql: &str, kind: DbKind) -> Option<Op> {
     worst
 }
 
+/// テーブル表示の絞り込みの条件を、SQL に足す形（" WHERE (…)"）にする。条件が無ければ空文字列。
+/// 1 つの条件だけを受け付け、「;」で別の文をつなげたものは拒否する。
+/// コメントは取り除くので、末尾の「--」や閉じていない「/*」が後ろの LIMIT などを隠さない。
+/// 先頭に WHERE と書いてあれば外す
+pub fn where_clause(filter: Option<&str>, kind: DbKind) -> Result<String, String> {
+    let stmts = split_statements(filter.unwrap_or(""), kind);
+    let cond = match stmts.as_slice() {
+        [] => return Ok(String::new()),
+        [one] => one.as_str(),
+        _ => return Err(crate::errcode::coded("whereSingle", &[])),
+    };
+    let cond = match cond.get(..5) {
+        Some(w) if w.eq_ignore_ascii_case("WHERE") && !cond[5..].starts_with(is_ident_char) => cond[5..].trim(),
+        _ => cond,
+    };
+    Ok(if cond.is_empty() { String::new() } else { format!(" WHERE ({cond})") })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -362,6 +380,23 @@ mod tests {
             assert_eq!(sql_operation("SELECT 1 /* it's */; DROP TABLE t", k), Some(Op::QueryDdl));
             // コメントだけの文は数えない
             assert_eq!(sql_operation("SELECT 1; /* x */", k), None);
+        }
+    }
+
+    #[test]
+    fn where_clause_accepts_one_condition() {
+        for k in [M, P] {
+            let w = |s: &str| where_clause(Some(s), k);
+            assert_eq!(where_clause(None, k).unwrap(), "");
+            assert_eq!(w("  ").unwrap(), "");
+            assert_eq!(w("where ").unwrap(), "");
+            assert_eq!(w("a = 1;").unwrap(), " WHERE (a = 1)");
+            assert_eq!(w("WHERE a = 1 -- x").unwrap(), " WHERE (a = 1)");
+            assert_eq!(w("a = 1 /* x").unwrap(), " WHERE (a = 1)");
+            assert_eq!(w("a = ';'").unwrap(), " WHERE (a = ';')");
+            assert_eq!(w("where_x = 1").unwrap(), " WHERE (where_x = 1)");
+            assert_eq!(w("日本語 = 1").unwrap(), " WHERE (日本語 = 1)");
+            assert!(w("a = 1; DROP TABLE t").is_err());
         }
     }
 

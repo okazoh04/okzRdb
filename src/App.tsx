@@ -364,6 +364,7 @@ export default function App() {
                           environment={env}
                           database={tab.database ?? ""}
                           table={tab.table ?? ""}
+                          kind={kind}
                         />
                       </div>
                       <div style={pane(sub === "query")}>

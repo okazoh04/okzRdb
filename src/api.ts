@@ -18,8 +18,9 @@ export const api = {
   listDatabases: (connectionId: string) => invoke<string[]>("list_databases", { connectionId }),
   listTables: (connectionId: string, database: string) =>
     invoke<string[]>("list_tables", { connectionId, database }),
-  fetchTablePage: (connectionId: string, database: string, table: string, offset: number, limit: number) =>
-    invoke<TablePage>("fetch_table_page", { connectionId, database, table, offset, limit }),
+  /** filter は WHERE の条件（空なら全件） */
+  fetchTablePage: (connectionId: string, database: string, table: string, filter: string, offset: number, limit: number) =>
+    invoke<TablePage>("fetch_table_page", { connectionId, database, table, filter, offset, limit }),
   insertRow: (connectionId: string, database: string, table: string, values: Record<string, string | null>) =>
     invoke<number>("insert_row", { connectionId, database, table, values }),
   updateRow: (

@@ -1,6 +1,6 @@
 {
   "name": "okzrdb",
-  "version": "0.22.1",
+  "version": "0.23.0",
   "private": true,
   "license": "MIT",
   "author": "Trievo",
@@ -15,12 +15,14 @@
     "@tauri-apps/api": "^2",
     "@tauri-apps/plugin-dialog": "^2.8.4",
     "react": "^19.1.0",
-    "react-dom": "^19.1.0"
+    "react-dom": "^19.1.0",
+    "textarea-caret": "^3.1.0"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2",
     "@types/react": "^19.1.6",
     "@types/react-dom": "^19.1.5",
+    "@types/textarea-caret": "^3.0.4",
     "@vitejs/plugin-react": "^4.5.2",
     "typescript": "^5.8.3",
     "vite": "^6.3.5"

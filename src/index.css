@@ -198,6 +198,62 @@ button.winbtn svg {
   font-size: 12px;
 }
 
+.tv-filter {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  background: var(--bg2);
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+}
+
+.tv-filter-label {
+  font-family: monospace;
+  font-weight: 600;
+  color: var(--accent);
+}
+
+.tv-filter input {
+  flex: 1;
+  min-width: 0;
+  font-family: monospace;
+}
+
+.tv-filter input.invalid {
+  border-color: var(--red);
+}
+
+/* 入力補完の候補 */
+.assist-list {
+  position: fixed;
+  z-index: 10000;
+  min-width: 200px;
+  overflow: auto;
+  background: var(--bg2);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
+}
+
+.assist-item {
+  padding: 4px 10px;
+  font-family: monospace;
+  font-size: 12px;
+  cursor: pointer;
+  color: var(--text);
+}
+
+.assist-item.column {
+  color: var(--yellow);
+}
+
+.assist-item.active {
+  background: var(--accent);
+  color: var(--bg3);
+}
+
 .tv-title {
   font-weight: 600;
   color: var(--yellow);

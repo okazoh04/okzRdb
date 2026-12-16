@@ -352,17 +352,20 @@ pub async fn fetch_table_page(
     pool: &PgPool,
     schema: &str,
     table: &str,
+    filter: Option<&str>,
     offset: u64,
     limit: u64,
 ) -> Result<TablePage, String> {
     let limit = limit.clamp(1, PAGE_MAX);
+    let cond = crate::policy::where_clause(filter, crate::db::DbKind::Postgres)?;
     let target = target_of(schema, table);
     let mut conn = pool.acquire().await.map_err(es)?;
 
     let meta = table_meta(&mut conn, schema, table).await?;
     let columns: Vec<String> = meta.defs.iter().map(|d| d.name.clone()).collect();
 
-    let total: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM {target}"))
+    // 件数はプリペアドステートメントで数える。複数の文はここでサーバーも拒否する（下の raw_sql へ進まない）
+    let total: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM {target}{cond}"))
         .fetch_one(&mut *conn)
         .await
         .map_err(es)?;
@@ -394,7 +397,7 @@ pub async fn fetch_table_page(
     } else {
         format!(" ORDER BY {}", key_columns.iter().map(|c| quote_ident(c)).collect::<Vec<_>>().join(", "))
     };
-    let sql = format!("SELECT {} FROM {target}{order} LIMIT {limit} OFFSET {offset}", select.join(", "));
+    let sql = format!("SELECT {} FROM {target}{cond}{order} LIMIT {limit} OFFSET {offset}", select.join(", "));
     let mut rows = run_on(&mut conn, &sql).await?.rows;
 
     let row_hashes = with_hash.then(|| {

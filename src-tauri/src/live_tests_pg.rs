@@ -183,12 +183,20 @@ async fn live_pg_table_page_and_rows() {
     run(&pool, Some(&s), "CREATE TABLE t (id int PRIMARY KEY, n int, flag boolean, at date, body text, bin bytea)").await;
     run(&pool, Some(&s), "INSERT INTO t (id, n) SELECT g, g * 10 FROM generate_series(1, 5) g").await;
 
-    let p = pg::fetch_table_page(&pool, &s, "t", 0, 2).await.unwrap();
+    let p = pg::fetch_table_page(&pool, &s, "t", None, 0, 2).await.unwrap();
     assert_eq!(p.columns, vec!["id", "n", "flag", "at", "body", "bin"]);
     assert_eq!(p.total, 5);
     assert_eq!(p.rows.len(), 2);
     assert_eq!(p.row_key, RowKey::Primary { columns: vec!["id".into()] });
     assert_eq!(p.binary_columns, vec!["bin"]);
+
+    // 絞り込み：件数もページ送りも条件に従う
+    let p = pg::fetch_table_page(&pool, &s, "t", Some("where \"n\" >= 20 AND body IS NULL -- x"), 2, 50).await.unwrap();
+    assert_eq!(p.total, 4);
+    assert_eq!(p.rows.iter().map(|r| r[0].clone()).collect::<Vec<_>>(), vec![json!(4), json!(5)]);
+    for bad in ["true; DELETE FROM t", "true); DELETE FROM t; --", "nope = 1", "n ="] {
+        assert!(pg::fetch_table_page(&pool, &s, "t", Some(bad), 0, 50).await.is_err(), "{bad}");
+    }
 
     // 値は文字列で送り、列の型に CAST する
     let added = pg::insert_row(&pool, &s, "t", &map(&[("id", Some("6")), ("n", Some("60")), ("flag", Some("true")), ("at", Some("2024-05-06"))]))
@@ -206,13 +214,13 @@ async fn live_pg_table_page_and_rows() {
     assert_eq!(r.rows[0], vec![json!(61), json!(false), json!("2024-05-06")]);
 
     // 編集した行も、キーの順のページに残る
-    let p = pg::fetch_table_page(&pool, &s, "t", 0, 50).await.unwrap();
+    let p = pg::fetch_table_page(&pool, &s, "t", None, 0, 50).await.unwrap();
     assert_eq!(p.rows.iter().map(|r| r[0].clone()).collect::<Vec<_>>(), (1..=6).map(|i| json!(i)).collect::<Vec<_>>());
 
     // 長い文字列は先頭だけ。varchar の長さは CAST で黙って切り詰めず、エラーにする
     let long = "あ".repeat(crate::db::DISPLAY_LIMIT + 5);
     pg::update_row(&pool, &s, "t", &by_key(&[("id", Some("1"))]), &map(&[("body", Some(&long))])).await.unwrap();
-    let p = pg::fetch_table_page(&pool, &s, "t", 0, 1).await.unwrap();
+    let p = pg::fetch_table_page(&pool, &s, "t", None, 0, 1).await.unwrap();
     let body = p.rows[0][4].as_str().unwrap();
     assert_eq!(body.chars().count(), crate::db::DISPLAY_LIMIT + 1);
     run(&pool, Some(&s), "CREATE TABLE short (id int PRIMARY KEY, c varchar(3))").await;
@@ -239,14 +247,14 @@ async fn live_pg_row_key_without_primary() {
     // NOT NULL の一意キー
     run(&pool, Some(&s), "CREATE TABLE u (code text NOT NULL UNIQUE, opt int UNIQUE, n int)").await;
     run(&pool, Some(&s), "INSERT INTO u VALUES ('a', NULL, 1), ('b', NULL, 2)").await;
-    let p = pg::fetch_table_page(&pool, &s, "u", 0, 10).await.unwrap();
+    let p = pg::fetch_table_page(&pool, &s, "u", None, 0, 10).await.unwrap();
     assert!(matches!(&p.row_key, RowKey::Unique { columns, .. } if columns == &vec!["code".to_string()]));
     assert_eq!(pg::update_row(&pool, &s, "u", &by_key(&[("code", Some("b"))]), &map(&[("n", Some("20"))])).await.unwrap(), 1);
 
     // キーが無ければ行のハッシュ。全列が同じ行は 1 行だけが変わる
     run(&pool, Some(&s), "CREATE TABLE h (a int, b text, f float8, bin bytea)").await;
     run(&pool, Some(&s), "INSERT INTO h VALUES (1, 'x', 0.1, '\\x00'), (1, 'x', 0.1, '\\x00'), (2, NULL, NULL, NULL)").await;
-    let p = pg::fetch_table_page(&pool, &s, "h", 0, 10).await.unwrap();
+    let p = pg::fetch_table_page(&pool, &s, "h", None, 0, 10).await.unwrap();
     assert_eq!(p.row_key, RowKey::RowHash);
     let hashes = p.row_hashes.unwrap();
     assert_eq!(hashes[0], hashes[1]);
@@ -262,7 +270,7 @@ async fn live_pg_row_key_without_primary() {
     // bytea の主キーは base64 で表示し、条件で decode する
     run(&pool, Some(&s), "CREATE TABLE b (id bytea PRIMARY KEY, note text)").await;
     run(&pool, Some(&s), "INSERT INTO b VALUES ('\\x00112233445566778899aabbccddeeff', 'a')").await;
-    let p = pg::fetch_table_page(&pool, &s, "b", 0, 10).await.unwrap();
+    let p = pg::fetch_table_page(&pool, &s, "b", None, 0, 10).await.unwrap();
     let id = p.rows[0][0].as_str().unwrap().to_string();
     assert_eq!(id, "ABEiM0RVZneImaq7zN3u/w==");
     assert_eq!(pg::update_row(&pool, &s, "b", &by_key(&[("id", Some(&id))]), &map(&[("note", Some("z"))])).await.unwrap(), 1);

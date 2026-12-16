@@ -160,6 +160,7 @@ React UI
 | `components/UsersDialog.tsx` | 「ユーザーと権限」画面（タイトルバーの人のアイコン）。接続中のサーバーを選び、ユーザーを選ぶと権限を表示 |
 | `i18n.ts` / `I18nProvider.tsx` / `locales/*.ts` | 多言語。言語の一覧、辞書の選択、保存、ブラウザの言語の判定 |
 | `components/TableView.tsx` | テーブルの中身（50 行ずつ）と、表の中での行の追加・編集・削除。判定は `guarded()` |
+| `lib/useWhereAssist.tsx` / `lib/whereAssist.ts` | WHERE 欄の入力補完。前者がキー操作と表示（okzMongo の `useContentAssist` と同じ操作）、後者が候補の生成（列名・演算子・関数。DB の種類で引用符と関数を変える） |
 | `lib/rowDraft.ts` | 表の中の編集で、変更された列の計算 |
 | `components/PolicySettings.tsx` | ポリシー設定画面（タイトルバーの ⚙）。保存で `set_policy` に送る |
 | `components/ConfirmDialog.tsx` | 「警告」の操作の確認ダイアログ |
@@ -231,7 +232,7 @@ Linux デスクトップ（Tauri）の共通ルールに従う。`~/.claude/CLAU
 
 ### バージョニング
 
-`major.minor.patch`。不具合修正・内部整理は patch、小規模な機能追加は minor、大規模な改訂は major。`package.json`・`src-tauri/Cargo.toml`・`src-tauri/tauri.conf.json` の 3 か所を揃えて上げる。現在は `0.22.1`（読めない種類のオブジェクトがあっても、ほかの種類の一覧と件数を出す）。
+`major.minor.patch`。不具合修正・内部整理は patch、小規模な機能追加は minor、大規模な改訂は major。`package.json`・`src-tauri/Cargo.toml`・`src-tauri/tauri.conf.json` の 3 か所を揃えて上げる。現在は `0.23.0`（テーブルの一覧を WHERE の条件で絞り込める。入力補完つき）。
 
 ### Git
 
@@ -253,6 +254,7 @@ Linux デスクトップ（Tauri）の共通ルールに従う。`~/.claude/CLAU
 - SSH トンネル経由の接続（鍵ファイル・パスワード・SSH エージェント、ホストキーの TOFU）。鍵ファイルは手入力のほか「参照...」で選べる（v0.21.0。入力済みのパスか `~/.ssh` から開く）
 - 接続の段階の表示（v0.22.0。SSH トンネル → サーバー到達確認 → DB 認証）。到達確認は全アドレスへ並行に試す（届かない IPv6 で止まらない）
 - テーブルの中身の表示（50 行ずつ、前後のページ送り。`fetch_table_page` は `SHOW COLUMNS` で列名を取り、0 件でも見出しを出す）
+- WHERE の条件での絞り込み（v0.23.0）。表の上の `WHERE` 欄に条件を書き、Enter か「検索」で効く（件数・ページ送りも従う）。`policy::where_clause` が 1 つの条件だけを受け付け（`;` で別の文をつなげたら `whereSingle`）、コメントを外して `WHERE (…)` にする。読み取りなのでポリシーの対象外。エクスポートは条件に関係なく全件。サブクエリのテーブルは `db.table` の形で書く（`USE` しないため）。okzMongo はサブタブの帯に欄を置くが、okzRdb は絞り込みの状態を `TableView` が持つので表の上に置く
 - 行の追加・編集・削除。編集は表の中で行う（✎ でその行のセルが入力欄になり、✔ か Enter で保存、✕ か Esc で取り消し）。追加は表の先頭に入力行を出す。行は主キーで特定する。判定は `TableView.tsx` の `guarded()`。変更の計算は `lib/rowDraft.ts`
 - テーブルの全件エクスポート・インポート（NDJSON。`db/mariadb/transfer.rs`。件数の上限なし。インポートはポリシーの「インポート」で判定）
 - DB のダンプ・リストア（ZIP。`schema/<表>.sql`（SHOW CREATE TABLE）と `data/<表>.ndjson`。リストアは無いテーブルだけ作り、データを追加する。ポリシーの「DB リストア」で判定）

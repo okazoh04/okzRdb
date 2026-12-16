@@ -57,10 +57,11 @@ impl Session for Postgres {
         &self,
         database: &str,
         table: &str,
+        filter: Option<&str>,
         offset: u64,
         limit: u64,
     ) -> Result<TablePage, String> {
-        query::fetch_table_page(&self.pool, database, table, offset, limit).await
+        query::fetch_table_page(&self.pool, database, table, filter, offset, limit).await
     }
 
     async fn insert_row(

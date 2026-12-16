@@ -319,17 +319,20 @@ pub async fn fetch_table_page(
     pool: &MySqlPool,
     database: &str,
     table: &str,
+    filter: Option<&str>,
     offset: u64,
     limit: u64,
 ) -> Result<TablePage, String> {
     let limit = limit.clamp(1, PAGE_MAX);
+    let cond = crate::policy::where_clause(filter, crate::db::DbKind::Mariadb)?;
     let target = target_of(database, table);
     let mut conn = pool.acquire().await.map_err(|e| e.to_string())?;
 
     let meta = table_meta(&mut conn, database, table).await?;
     let columns: Vec<String> = meta.defs.iter().map(|(n, _)| n.clone()).collect();
 
-    let total: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {target}"))
+    // 件数はプリペアドステートメントで数える。複数の文はここでサーバーも拒否する（下の raw_sql へ進まない）
+    let total: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {target}{cond}"))
         .fetch_one(&mut *conn)
         .await
         .map_err(|e| e.to_string())?;
@@ -358,7 +361,7 @@ pub async fn fetch_table_page(
         select.push(row_hash_expr(&meta.defs));
     }
     // limit・offset は u64 の数値なので文字列に埋め込んでも安全
-    let sql = format!("SELECT {} FROM {target} LIMIT {limit} OFFSET {offset}", select.join(", "));
+    let sql = format!("SELECT {} FROM {target}{cond} LIMIT {limit} OFFSET {offset}", select.join(", "));
     let mut rows = run_on(&mut conn, &sql).await?.rows;
 
     // ハッシュは最後の列に付けて読み、行から外す

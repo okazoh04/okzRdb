@@ -5,10 +5,11 @@ import { envLabel, opLabel, policyLevel } from "../policy";
 import { useGuard } from "../PolicyGuard";
 import { useI18n } from "../i18n";
 import type { OperationKey } from "../policy";
-import type { EnvironmentTier, RowRef, TablePage } from "../types";
+import type { DbKind, EnvironmentTier, RowRef, TablePage } from "../types";
 import { keyColumns } from "../types";
 import { collectChanges, initFields, isTruncated } from "../lib/rowDraft";
 import type { CellValue, Field } from "../lib/rowDraft";
+import { useWhereAssist } from "../lib/useWhereAssist";
 import ConfirmDialog from "./ConfirmDialog";
 import { loadImportCommitRows, parseCommitRows } from "../lib/settings";
 
@@ -19,6 +20,8 @@ type Props = {
   environment: EnvironmentTier;
   database: string;
   table: string;
+  /** WHERE の補完（引用符・関数）を DB に合わせるのに使う */
+  kind: DbKind;
 };
 
 // 表の中で編集中の行：追加（先頭の入力行）か、既存の行（その行を入力欄にする）
@@ -30,14 +33,18 @@ type Editing =
 // テーブルの中身を 50 行ずつ表示し、表の中で行の追加・編集・削除を行う。
 // 書き込みは環境のポリシーで判定する：許可は即実行、警告は確認を出す、禁止は実行しない。
 // 親は接続・DB・テーブルごとに key を付けるため、テーブルを変えるとページは先頭に戻る
-export default function TableView({ connectionId, environment, database, table }: Props) {
+export default function TableView({ connectionId, environment, database, table, kind }: Props) {
   const { t, tpl } = useI18n();
   const [offset, setOffset] = useState(0);
+  // WHERE の条件：入力中の文字列と、検索で確定して表に効いているもの
+  const [filterInput, setFilterInput] = useState("");
+  const [filter, setFilter] = useState("");
   const [page, setPage] = useState<TablePage | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
   const [editing, setEditing] = useState<Editing>(null);
+  const assist = useWhereAssist({ columns: page?.columns ?? [], kind, setValue: setFilterInput });
   const guard = useGuard();
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const [busyText, setBusyText] = useState<string | null>(null);
@@ -49,7 +56,7 @@ export default function TableView({ connectionId, environment, database, table }
     setLoading(true);
     setError(null);
     api
-      .fetchTablePage(connectionId, database, table, offset, PAGE_SIZE)
+      .fetchTablePage(connectionId, database, table, filter, offset, PAGE_SIZE)
       .then((p) => {
         if (!cancelled) setPage(p);
       })
@@ -62,12 +69,21 @@ export default function TableView({ connectionId, environment, database, table }
     return () => {
       cancelled = true;
     };
-  }, [connectionId, database, table, offset, reloadKey]);
+  }, [connectionId, database, table, filter, offset, reloadKey]);
 
   const total = page?.total ?? 0;
   const shownFrom = total === 0 ? 0 : offset + 1;
   const shownTo = page ? Math.min(offset + page.rows.length, total) : 0;
   const keyCols = page ? keyColumns(page.rowKey) : [];
+
+  // 条件を確定して先頭のページから読む（同じ条件でも読み直す）。編集中は、行がずれるので受け付けない
+  function applyFilter(text: string) {
+    if (editing !== null) return;
+    assist.close();
+    setFilter(text.trim());
+    setOffset(0);
+    setReloadKey((k) => k + 1);
+  }
 
   // 編集を始める前に、禁止なら知らせて止める（警告の確認は保存のときに出す）
   function blocked(op: OperationKey): boolean {
@@ -303,6 +319,38 @@ export default function TableView({ connectionId, environment, database, table }
         </button>
       </div>
 
+      <div className="tv-filter">
+        <span className="tv-filter-label">WHERE</span>
+        <input
+          ref={assist.ref}
+          dir="ltr"
+          value={filterInput}
+          spellCheck={false}
+          autoComplete="off"
+          placeholder="id = 1 AND name LIKE '%abc%'"
+          className={error && filter ? "invalid" : undefined}
+          onChange={assist.onInput}
+          onBlur={assist.close}
+          onKeyDown={(e) => {
+            if (assist.onKeyDown(e)) return;
+            if (e.key === "Enter") applyFilter(filterInput);
+          }}
+        />
+        {assist.dropdown}
+        <button className="primary" onClick={() => applyFilter(filterInput)} disabled={editing !== null}>
+          {t.common.search}
+        </button>
+        <button
+          onClick={() => {
+            setFilterInput("");
+            applyFilter("");
+          }}
+          disabled={editing !== null || (filterInput === "" && filter === "")}
+        >
+          {t.common.clear}
+        </button>
+      </div>
+
       {error && <div className="tv-error">{error}</div>}
       {notice && <div className={notice.ok ? "tv-ok" : "tv-error"}>{notice.text}</div>}
       {page?.rowKey.kind === "unique" && (
@@ -336,7 +384,7 @@ export default function TableView({ connectionId, environment, database, table }
               {page.rows.length === 0 && editing?.kind !== "insert" && (
                 <tr>
                   <td className="grid-empty" colSpan={page.columns.length + 1}>
-                    {t.table.noRows}
+                    {filter ? t.query.noRows : t.table.noRows}
                   </td>
                 </tr>
               )}

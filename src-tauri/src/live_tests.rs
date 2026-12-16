@@ -206,7 +206,7 @@ async fn live_table_page_and_rows() {
     .await;
 
     // 0 件でも列名が出る。主キーは順序どおり
-    let p = db::fetch_table_page(&pool, &d, "t", 0, 50).await.unwrap();
+    let p = db::fetch_table_page(&pool, &d, "t", None, 0, 50).await.unwrap();
     assert_eq!(p.columns, vec!["a", "b", "body", "bin", "n"]);
     assert_eq!(p.row_key, db::RowKey::Primary { columns: vec!["b".into(), "a".into()] });
     assert_eq!(p.row_hashes, None);
@@ -230,12 +230,22 @@ async fn live_table_page_and_rows() {
     .await;
 
     // ページ送り
-    let p = db::fetch_table_page(&pool, &d, "t", 100, 50).await.unwrap();
+    let p = db::fetch_table_page(&pool, &d, "t", None, 100, 50).await.unwrap();
     assert_eq!(p.total, 120);
     assert_eq!(p.rows.len(), 20);
 
+    // 絞り込み：件数もページ送りも条件に従う。引用符・コメント・先頭の WHERE も書ける
+    let p = db::fetch_table_page(&pool, &d, "t", Some("WHERE a >= 100 AND b LIKE 'k%' OR a = 3 -- x"), 20, 50).await.unwrap();
+    assert_eq!((p.total, p.rows.len()), (21, 1));
+    let p = db::fetch_table_page(&pool, &d, "t", Some("`a` < 0"), 0, 50).await.unwrap();
+    assert_eq!((p.total, p.columns.len()), (0, 5));
+    // 別の文はつなげない。SQL の誤りは DB のエラーで返り、プールはその後も使える
+    for bad in ["1=1; DELETE FROM t", "1=1); DELETE FROM t; -- ", "nope = 1", "a ="] {
+        assert!(db::fetch_table_page(&pool, &d, "t", Some(bad), 0, 50).await.is_err(), "{bad}");
+    }
+
     // 長い値は表示用に切り詰める
-    let p = db::fetch_table_page(&pool, &d, "t", 0, 1).await.unwrap();
+    let p = db::fetch_table_page(&pool, &d, "t", None, 0, 1).await.unwrap();
     let body = p.rows[0][2].as_str().unwrap();
     assert_eq!(body.chars().count(), db::DISPLAY_LIMIT + 1);
     assert!(body.ends_with('…'));
@@ -255,7 +265,7 @@ async fn live_table_page_and_rows() {
     let none = by_key(&[("a", Some("999")), ("b", Some("k"))]);
     assert_eq!(db::delete_row(&pool, &d, "t", &none).await.unwrap(), 0);
     assert_eq!(db::delete_row(&pool, &d, "t", &key).await.unwrap(), 1);
-    assert_eq!(db::fetch_table_page(&pool, &d, "t", 0, 1).await.unwrap().total, 119);
+    assert_eq!(db::fetch_table_page(&pool, &d, "t", None, 0, 1).await.unwrap().total, 119);
 
     // 主キーの重複は DB のエラー
     let dup = map(&[("a", Some("1")), ("b", Some("k"))]);
@@ -482,7 +492,7 @@ async fn live_binary_collation_text() {
     assert_eq!(run(&pool, Some(&d), "SELECT * FROM p").await.rows[0], want);
     // テーブル画面：SHOW COLUMNS で型が分かるので、本当のバイナリ列は常に base64
     let page = vec![json!(1), json!("[1]"), json!("Ab"), json!("日本"), json!("dXRmOA=="), json!("QQBC")];
-    assert_eq!(db::fetch_table_page(&pool, &d, "p", 0, 10).await.unwrap().rows[0], page);
+    assert_eq!(db::fetch_table_page(&pool, &d, "p", None, 0, 10).await.unwrap().rows[0], page);
 
     // 表の中の編集：表示した文字列を書き戻しても変わらない
     let key = by_key(&[("id", Some("1"))]);
@@ -509,7 +519,7 @@ async fn live_drop_and_truncate_table() {
     run(&pool, Some(&d), "CREATE TABLE `a``b` (id INT PRIMARY KEY)").await;
     run(&pool, Some(&d), "INSERT INTO `a``b` VALUES (1), (2)").await;
     db::truncate_table(&pool, &d, "a`b").await.unwrap();
-    assert_eq!(db::fetch_table_page(&pool, &d, "a`b", 0, 10).await.unwrap().total, 0);
+    assert_eq!(db::fetch_table_page(&pool, &d, "a`b", None, 0, 10).await.unwrap().total, 0);
     db::drop_table(&pool, &d, "a`b").await.unwrap();
     assert!(db::list_tables(&pool, &d).await.unwrap().is_empty());
     assert!(db::drop_table(&pool, &d, "a`b").await.is_err());
@@ -640,7 +650,7 @@ async fn live_binary_columns_in_table() {
     run(&pool, Some(&d), "CREATE TABLE u (id BINARY(16) PRIMARY KEY, body BLOB, flag BIT(1), note VARCHAR(10))").await;
     run(&pool, Some(&d), "INSERT INTO u VALUES (UNHEX('00112233445566778899AABBCCDDEEFF'), 0x00, b'1', 'a'), (0x41, NULL, b'0', 'b')").await;
 
-    let p = db::fetch_table_page(&pool, &d, "u", 0, 10).await.unwrap();
+    let p = db::fetch_table_page(&pool, &d, "u", None, 0, 10).await.unwrap();
     assert_eq!(p.binary_columns, vec!["id", "body", "flag"]);
     let ids: Vec<_> = p.rows.iter().map(|r| r[0].clone()).collect();
     // 主キーのバイナリも base64（中身が文字列として読める 0x41... でも base64）
@@ -661,7 +671,7 @@ async fn live_binary_columns_in_table() {
 
     let key2 = by_key(&[("id", Some("QQAAAAAAAAAAAAAAAAAAAA=="))]);
     assert_eq!(db::delete_row(&pool, &d, "u", &key2).await.unwrap(), 1);
-    assert_eq!(db::fetch_table_page(&pool, &d, "u", 0, 10).await.unwrap().total, 1);
+    assert_eq!(db::fetch_table_page(&pool, &d, "u", None, 0, 10).await.unwrap().total, 1);
 }
 
 /// 主キーがないとき：NOT NULL の UNIQUE キー、それもなければ行のハッシュで行を指す
@@ -672,7 +682,7 @@ async fn live_row_key_without_primary() {
     // NULL を入れられる UNIQUE（maybe）は使わず、NOT NULL の UNIQUE（code）を使う
     run(&pool, Some(&d), "CREATE TABLE u (code VARCHAR(10) NOT NULL, maybe INT, v INT, UNIQUE KEY uk_maybe (maybe), UNIQUE KEY uk_code (code))").await;
     run(&pool, Some(&d), "INSERT INTO u VALUES ('a', NULL, 1), ('b', NULL, 2)").await;
-    let p = db::fetch_table_page(&pool, &d, "u", 0, 10).await.unwrap();
+    let p = db::fetch_table_page(&pool, &d, "u", None, 0, 10).await.unwrap();
     assert_eq!(p.row_key, db::RowKey::Unique { name: "uk_code".into(), columns: vec!["code".into()] });
     assert_eq!(db::update_row(&pool, &d, "u", &by_key(&[("code", Some("b"))]), &map(&[("v", Some("9"))])).await.unwrap(), 1);
     let r = run(&pool, Some(&d), "SELECT v FROM u ORDER BY code").await;
@@ -691,7 +701,7 @@ async fn live_row_key_without_primary() {
         &format!("INSERT INTO h VALUES (1.1, '{long}', 0x00FF, NULL), (1.1, '{long}', 0x00FF, NULL), (2.5, 'b', NULL, 7)"),
     )
     .await;
-    let p = db::fetch_table_page(&pool, &d, "h", 0, 10).await.unwrap();
+    let p = db::fetch_table_page(&pool, &d, "h", None, 0, 10).await.unwrap();
     assert_eq!(p.row_key, db::RowKey::RowHash);
     assert_eq!(p.columns.len(), 4);
     assert!(p.rows.iter().all(|r| r.len() == 4), "ハッシュの列が行に残っている");

@@ -209,10 +209,12 @@ pub trait Session: Send + Sync {
     /// SQL を実行する。database が Some ならその DB を選んでから実行する。
     /// 結果は MAX_ROWS・MAX_RESULT_BYTES で打ち切る。セッションの状態は次の処理へ漏らさない
     async fn execute(&self, database: Option<&str>, sql: &str) -> Result<QueryResult, String>;
+    /// filter は WHERE の条件（利用者が書いた SQL の式）。列名で書く。件数もこの条件で数える
     async fn fetch_table_page(
         &self,
         database: &str,
         table: &str,
+        filter: Option<&str>,
         offset: u64,
         limit: u64,
     ) -> Result<TablePage, String>;
