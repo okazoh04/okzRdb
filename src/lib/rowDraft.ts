@@ -16,7 +16,7 @@ export function isTruncated(v: CellValue | undefined): boolean {
 /** 行の元の値から、入力状態を作る（追加のときは row を null にする） */
 export function initFields(columns: string[], row: CellValue[] | null): Field[] {
   return columns.map((_, i) => {
-    const v = row ? row[i] : null;
+    const v = row?.[i];
     return { value: v === null || v === undefined ? "" : String(v), isNull: v === null, touched: false };
   });
 }

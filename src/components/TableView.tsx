@@ -227,6 +227,10 @@ export default function TableView({ connectionId, environment, database, table, 
     }
   }
 
+  const focusColumn = editing?.kind === "insert" && page
+    ? page.columns.findIndex((col) => !page.binaryColumns.includes(col))
+    : 0;
+
   function cellEditor(i: number, col: string) {
     if (!editing || !page) return null;
     return (
@@ -236,7 +240,7 @@ export default function TableView({ connectionId, environment, database, table, 
         original={editing.kind === "update" ? editing.row[i] : null}
         isKey={keyCols.includes(col)}
         isBinary={page.binaryColumns.includes(col)}
-        autoFocus={i === 0}
+        autoFocus={i === focusColumn}
         onChange={(patch) => setField(i, patch)}
         onSave={saveEditing}
         onCancel={() => setEditing(null)}
