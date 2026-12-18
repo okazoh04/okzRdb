@@ -11,7 +11,8 @@ import { collectChanges, initFields, keyRef } from "../lib/rowDraft";
 import type { CellValue, Field } from "../lib/rowDraft";
 import { useSqlAssist } from "../lib/useSqlAssist";
 import ConfirmDialog from "./ConfirmDialog";
-import RowCellEditor, { RowEditActions } from "./RowCellEditor";
+import { usePendingAction } from "../lib/usePendingAction";
+import RowCellEditor, { focusRowEditor, RowEditActions } from "./RowCellEditor";
 import { loadImportCommitRows, parseCommitRows } from "../lib/settings";
 
 const PAGE_SIZE = 50;
@@ -50,6 +51,7 @@ export default function TableView({ connectionId, environment, database, table, 
     kind,
     setValue: setFilterInput,
   });
+  const action = usePendingAction();
   const guard = useGuard();
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const [busyText, setBusyText] = useState<string | null>(null);
@@ -63,10 +65,19 @@ export default function TableView({ connectionId, environment, database, table, 
     api
       .fetchTablePage(connectionId, database, table, filter, offset, PAGE_SIZE)
       .then((p) => {
-        if (!cancelled) setPage(p);
+        if (cancelled) return;
+        if (offset > 0 && offset >= p.total) {
+          setPage(null);
+          setOffset(Math.floor(Math.max(0, p.total - 1) / PAGE_SIZE) * PAGE_SIZE);
+          return;
+        }
+        setPage(p);
       })
       .catch((e) => {
-        if (!cancelled) setError(errorText(e));
+        if (!cancelled) {
+          setPage(null);
+          setError(errorText(e));
+        }
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -83,7 +94,7 @@ export default function TableView({ connectionId, environment, database, table, 
 
   // 条件を確定して先頭のページから読む（同じ条件でも読み直す）。編集中は、行がずれるので受け付けない
   function applyFilter(text: string) {
-    if (editing !== null) return;
+    if (navigationLocked) return;
     assist.close();
     setFilter(text.trim());
     setOffset(0);
@@ -99,7 +110,9 @@ export default function TableView({ connectionId, environment, database, table, 
 
   // 書き込みを実行する。ポリシーで判定し（警告なら確認、禁止なら知らせる）、通れば実行する
   async function guarded(op: OperationKey, detail: string, run: () => Promise<void>) {
-    if (await guard({ env: environment, op, detail })) await run();
+    await action.run(async () => {
+      if (await guard({ env: environment, op, detail })) await run();
+    });
   }
 
   // 成功したら編集を閉じて表を読み直す。失敗したら入力を残す（入れた内容を失わないように）
@@ -146,10 +159,6 @@ export default function TableView({ connectionId, environment, database, table, 
     const cols = page.columns;
     if (editing.kind === "insert") {
       const values = collectChanges("insert", cols, keyCols, page.binaryColumns, editing.fields, null);
-      if (Object.keys(values).length === 0) {
-        setNotice({ ok: false, text: t.errors.noInputColumns });
-        return;
-      }
       void guarded("insertRow", tpl(t.table.insertConfirm, { db: database, table }), () =>
         write(t.table.insertDone, () => api.insertRow(connectionId, database, table, values)),
       );
@@ -227,9 +236,8 @@ export default function TableView({ connectionId, environment, database, table, 
     }
   }
 
-  const focusColumn = editing?.kind === "insert" && page
-    ? page.columns.findIndex((col) => !page.binaryColumns.includes(col))
-    : 0;
+  const viewBusy = loading || action.pending || busyText !== null;
+  const navigationLocked = viewBusy || editing !== null;
 
   function cellEditor(i: number, col: string) {
     if (!editing || !page) return null;
@@ -240,7 +248,7 @@ export default function TableView({ connectionId, environment, database, table, 
         original={editing.kind === "update" ? editing.row[i] : null}
         isKey={keyCols.includes(col)}
         isBinary={page.binaryColumns.includes(col)}
-        autoFocus={i === focusColumn}
+        pending={action.pending}
         onChange={(patch) => setField(i, patch)}
         onSave={saveEditing}
         onCancel={() => setEditing(null)}
@@ -248,7 +256,7 @@ export default function TableView({ connectionId, environment, database, table, 
     );
   }
 
-  const editActions = <RowEditActions onSave={saveEditing} onCancel={() => setEditing(null)} />;
+  const editActions = <RowEditActions pending={action.pending} onSave={saveEditing} onCancel={() => setEditing(null)} />;
 
   return (
     <div className="table-view">
@@ -263,24 +271,24 @@ export default function TableView({ connectionId, environment, database, table, 
           {busyText && <span className="tv-loading"> {busyText}</span>}
         </span>
         <span className="spacer" />
-        <button className="primary" onClick={startInsert} disabled={!page || editing !== null}>
+        <button className="primary" onClick={startInsert} disabled={!page || navigationLocked}>
           {t.table.addRow}
         </button>
-        <button onClick={() => void exportTable()} disabled={!page || busyText !== null}>
+        <button onClick={() => void exportTable()} disabled={!page || navigationLocked}>
           {t.table.export}
         </button>
-        <button onClick={() => void importTable()} disabled={!page || busyText !== null}>
+        <button onClick={() => void importTable()} disabled={!page || navigationLocked}>
           {t.table.import}
         </button>
-        <button onClick={() => setReloadKey((k) => k + 1)} disabled={loading}>
+        <button onClick={() => setReloadKey((k) => k + 1)} disabled={navigationLocked}>
           {t.common.reload}
         </button>
-        <button onClick={() => setOffset((o) => Math.max(0, o - PAGE_SIZE))} disabled={loading || offset === 0}>
+        <button onClick={() => setOffset((o) => Math.max(0, o - PAGE_SIZE))} disabled={navigationLocked || offset === 0}>
           {t.table.prev}
         </button>
         <button
           onClick={() => setOffset((o) => o + PAGE_SIZE)}
-          disabled={loading || !page || offset + PAGE_SIZE >= total}
+          disabled={navigationLocked || !page || offset + PAGE_SIZE >= total}
         >
           {t.table.next}
         </button>
@@ -289,6 +297,7 @@ export default function TableView({ connectionId, environment, database, table, 
       <div className="tv-filter">
         <span className="tv-filter-label">WHERE</span>
         <input
+          disabled={navigationLocked}
           ref={assist.ref}
           dir="ltr"
           value={filterInput}
@@ -304,7 +313,7 @@ export default function TableView({ connectionId, environment, database, table, 
           }}
         />
         {assist.dropdown}
-        <button className="primary" onClick={() => applyFilter(filterInput)} disabled={editing !== null}>
+        <button className="primary" onClick={() => applyFilter(filterInput)} disabled={navigationLocked}>
           {t.common.search}
         </button>
         <button
@@ -312,7 +321,7 @@ export default function TableView({ connectionId, environment, database, table, 
             setFilterInput("");
             applyFilter("");
           }}
-          disabled={editing !== null || (filterInput === "" && filter === "")}
+          disabled={navigationLocked || (filterInput === "" && filter === "")}
         >
           {t.common.clear}
         </button>
@@ -341,7 +350,7 @@ export default function TableView({ connectionId, environment, database, table, 
             </thead>
             <tbody>
               {editing?.kind === "insert" && (
-                <tr className="editing">
+                <tr ref={focusRowEditor} className="editing">
                   <td className="act-col">{editActions}</td>
                   {page.columns.map((c, i) => (
                     <td key={c}>{cellEditor(i, c)}</td>
@@ -358,7 +367,7 @@ export default function TableView({ connectionId, environment, database, table, 
               {page.rows.map((row, i) => {
                 if (editing?.kind === "update" && editing.rowIndex === i) {
                   return (
-                    <tr key={i} className="editing">
+                    <tr key={i} ref={focusRowEditor} className="editing">
                       <td className="act-col">{editActions}</td>
                       {page.columns.map((c, j) => (
                         <td key={c}>{cellEditor(j, c)}</td>
@@ -372,7 +381,7 @@ export default function TableView({ connectionId, environment, database, table, 
                       <button
                         className="row-btn"
                         title={t.table.editRowTitle}
-                        disabled={editing !== null}
+                        disabled={navigationLocked}
                         onClick={() => startUpdate(i, row)}
                       >
                         ✎
@@ -380,7 +389,7 @@ export default function TableView({ connectionId, environment, database, table, 
                       <button
                         className="row-btn danger"
                         title={t.table.deleteRowTitle}
-                        disabled={editing !== null}
+                        disabled={navigationLocked}
                         onClick={() => askDelete(i, row)}
                       >
                         🗑

@@ -9,7 +9,7 @@ type Props = {
   original: CellValue;
   isKey: boolean;
   isBinary: boolean;
-  autoFocus: boolean;
+  pending: boolean;
   onChange: (patch: Partial<Field>) => void;
   onSave: () => void;
   onCancel: () => void;
@@ -18,33 +18,36 @@ type Props = {
 // 表の中の入力欄（1 セル分）。テーブル表示とクエリの結果で共通に使う。
 // キーの列と切り詰めた値は、既存の行では編集できない。
 // バイナリ列は追加でも編集でも触れない（表示の base64 を文字列のまま書くと壊れるため。SQL で編集する）
-export default function RowCellEditor({ field, mode, original, isKey, isBinary, autoFocus, onChange, onSave, onCancel }: Props) {
+export default function RowCellEditor({ field, mode, original, isKey, isBinary, pending, onChange, onSave, onCancel }: Props) {
   const { t } = useI18n();
   const isUpdate = mode === "update";
   const locked = isBinary || (isUpdate && (isKey || isTruncated(original)));
   const lockedTitle = isBinary ? t.table.lockedBinary : isTruncated(original) ? t.table.lockedLong : t.table.lockedKey;
   return (
     <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
-      <input
-        autoFocus={autoFocus}
+      <textarea
+        rows={Math.min(5, field.value.split("\n").length)}
         value={field.isNull ? "" : field.value}
-        disabled={field.isNull || locked}
+        disabled={pending || locked}
         placeholder={field.isNull ? t.table.nullLabel : isUpdate || isBinary ? "" : t.table.defaultHint}
         title={locked ? lockedTitle : undefined}
         onChange={(e) => onChange({ value: e.target.value, isNull: false })}
         onKeyDown={(e) => {
           // 日本語入力の確定の Enter・取り消しの Esc では動かさない
           if (e.nativeEvent.isComposing) return;
-          if (e.key === "Enter") onSave();
+          if (e.key === "Enter" && !e.shiftKey) {
+            e.preventDefault();
+            onSave();
+          }
           if (e.key === "Escape") onCancel();
         }}
-        style={{ width: "100%", minWidth: 80 }}
+        style={{ width: "100%", minWidth: 80, resize: "vertical" }}
       />
       <label title={t.table.nullTitle} style={{ display: "flex", alignItems: "center", gap: 2, flex: "none", fontSize: 10, color: "var(--text-muted)" }}>
         <input
           type="checkbox"
           checked={field.isNull}
-          disabled={locked}
+          disabled={pending || locked}
           onChange={(e) => onChange({ isNull: e.target.checked })}
           style={{ width: 12, height: 12 }}
         />
@@ -54,15 +57,20 @@ export default function RowCellEditor({ field, mode, original, isKey, isBinary, 
   );
 }
 
+/** 編集開始時だけ、キー列などを飛ばして最初の入力欄に移る。 */
+export function focusRowEditor(row: HTMLTableRowElement | null) {
+  row?.querySelector<HTMLTextAreaElement>("textarea:enabled")?.focus();
+}
+
 /** 編集中の行の操作（保存・取り消し） */
-export function RowEditActions({ onSave, onCancel }: { onSave: () => void; onCancel: () => void }) {
+export function RowEditActions({ onSave, onCancel, pending }: { pending: boolean; onSave: () => void; onCancel: () => void }) {
   const { t } = useI18n();
   return (
     <>
-      <button className="row-btn" title={t.table.saveTitle} onClick={onSave} style={{ color: "var(--green)" }}>
+      <button disabled={pending} className="row-btn" title={t.table.saveTitle} onClick={onSave} style={{ color: "var(--green)" }}>
         ✔
       </button>
-      <button className="row-btn" title={t.table.cancelTitle} onClick={onCancel}>
+      <button disabled={pending} className="row-btn" title={t.table.cancelTitle} onClick={onCancel}>
         ✕
       </button>
     </>

@@ -40,10 +40,8 @@ const QUERY_LOG_MAX = 500;
 // テーブルのタブの中の表示（データ／クエリ）
 type SubTab = "data" | "query";
 
-// 識別子をバッククォートで囲む（初期のクエリに使う）
-
-// 開いているタブはテーブル単位。タブの識別子
-const tabKey = (s: Selection) => `${s.connectionId}::${s.database ?? ""}::${s.table ?? ""}`;
+// DB の SQL タブは table が null。識別子中の記号も区別する。
+const tabKey = (s: Selection) => JSON.stringify([s.connectionId, s.database, s.table]);
 
 type FormState = { initial: ConnectionConfig | null } | null;
 
@@ -56,7 +54,9 @@ export default function App() {
   const [selection, setSelection] = useState<Selection | null>(null);
   // 開いているテーブルのタブ。切り替えても閉じるまで状態（読込済みのページ・入力）を保持する
   const [openTabs, setOpenTabs] = useState<Selection[]>([]);
-  const [activeKey, setActiveKey] = useState<string | null>(null);
+  const [selectedKey, setActiveKey] = useState<string | null>(null);
+  const activeTab = openTabs.find((tab) => tabKey(tab) === selectedKey) ?? openTabs[0] ?? null;
+  const activeKey = activeTab ? tabKey(activeTab) : null;
   // タブごとの表示（データ／クエリ）。既定はデータ
   const [subTabs, setSubTabs] = useState<Record<string, SubTab>>({});
   const [queryLog, setQueryLog] = useState<QueryLogEntry[]>([]);
@@ -122,21 +122,22 @@ export default function App() {
 
   const markConnected = (id: string) => setConnectedIds((s) => new Set(s).add(id));
 
-  const markDisconnected = (id: string) =>
+  const markDisconnected = (id: string) => {
     setConnectedIds((s) => {
       const next = new Set(s);
       next.delete(id);
       return next;
     });
 
+    setOpenTabs((tabs) => tabs.filter((tab) => tab.connectionId !== id));
+    setSelection((s) => s?.connectionId === id ? null : s);
+  };
+
   // 接続を削除したら、その接続のタブも閉じる
   async function removeConnection(c: ConnectionConfig) {
     try {
       await api.removeConnection(c.id);
       markDisconnected(c.id);
-      setSelection((s) => (s?.connectionId === c.id ? null : s));
-      setOpenTabs((tabs) => tabs.filter((t) => t.connectionId !== c.id));
-      setActiveKey((k) => (k && k.startsWith(`${c.id}::`) ? null : k));
       setNotice(tpl(t.app.removed, { name: c.name }));
       await reload();
     } catch (e) {
@@ -155,7 +156,7 @@ export default function App() {
   }
 
   // テーブルを開く。既に開いていれば切り替えるだけ
-  const openTable = (s: Selection) => {
+  const openTab = (s: Selection) => {
     const key = tabKey(s);
     setOpenTabs((prev) => (prev.some((t) => tabKey(t) === key) ? prev : [...prev, s]));
     setActiveKey(key);
@@ -164,7 +165,7 @@ export default function App() {
   const closeTab = (key: string) => {
     const idx = openTabs.findIndex((t) => tabKey(t) === key);
     const next = openTabs.filter((t) => tabKey(t) !== key);
-    setOpenTabs(next);
+    setOpenTabs((tabs) => tabs.filter((tab) => tabKey(tab) !== key));
     if (key === activeKey) {
       // 閉じたタブの右隣（無ければ左隣）をアクティブにする
       const neighbor = next[idx] ?? next[idx - 1];
@@ -172,7 +173,6 @@ export default function App() {
     }
   };
 
-  const activeTab = openTabs.find((t) => tabKey(t) === activeKey) ?? null;
   const activeSub: SubTab = (activeKey && subTabs[activeKey]) || "data";
   const setActiveSub = (v: SubTab) => {
     if (activeKey) setSubTabs((prev) => ({ ...prev, [activeKey]: v }));
@@ -203,7 +203,7 @@ export default function App() {
               <span data-tauri-drag-region className="titlebar-sep">
                 ▸
               </span>
-              <span data-tauri-drag-region>{activeTab.table}</span>
+              <span data-tauri-drag-region>{activeTab.table ?? t.query.subQuery}</span>
             </>
           )
         }
@@ -234,7 +234,11 @@ export default function App() {
             onDisconnected={markDisconnected}
             onSelect={(s) => {
               setSelection(s);
-              if (s.table !== null) openTable(s);
+              if (s.table !== null) openTab(s);
+            }}
+            onOpenQuery={(s) => {
+              setSelection(s);
+              openTab(s);
             }}
             onDuplicate={(c) => void duplicateConnection(c)}
             onTableDropped={(s) => closeTab(tabKey(s))}
@@ -273,7 +277,7 @@ export default function App() {
                 return (
                   <div
                     key={key}
-                    title={`${connName} ▸ ${tab.database} ▸ ${tab.table}`}
+                    title={`${connName} ▸ ${tab.database} ▸ ${tab.table ?? t.query.subQuery}`}
                     onClick={() => setActiveKey(key)}
                     style={{
                       display: "flex",
@@ -289,7 +293,7 @@ export default function App() {
                       borderTop: isActive ? "2px solid var(--accent)" : "2px solid transparent",
                     }}
                   >
-                    <span>{`${tab.database} ▸ ${tab.table}`}</span>
+                    <span>{`${tab.database} ▸ ${tab.table ?? t.query.subQuery}`}</span>
                     <button
                       title={t.app.closeTab}
                       onClick={(e) => {
@@ -308,8 +312,8 @@ export default function App() {
 
           {activeTab ? (
             <>
-              {/* サブタブ（データ／クエリ） */}
-              <div
+              {/* テーブルのときだけデータ／クエリを切り替える */}
+              {activeTab.table !== null && <div
                 style={{
                   display: "flex",
                   alignItems: "center",
@@ -338,14 +342,14 @@ export default function App() {
                     </button>
                   );
                 })}
-              </div>
+              </div>}
 
               {/* 開いている全タブを常時マウントし、非表示にするだけにする（読込済みデータや入力内容を保持） */}
               <div style={{ flex: 1, overflow: "hidden", display: "flex", flexDirection: "column", minHeight: 0, paddingRight: EDGE }}>
                 {openTabs.map((tab) => {
                   const key = tabKey(tab);
                   const isActive = key === activeKey;
-                  const sub = subTabs[key] ?? "data";
+                  const sub = tab.table === null ? "query" : subTabs[key] ?? "data";
                   const tabConn = connections.find((c) => c.id === tab.connectionId);
                   const env = tabConn?.environment ?? "development";
                   const kind = tabConn?.kind ?? "mariadb";
@@ -358,22 +362,22 @@ export default function App() {
                   });
                   return (
                     <Fragment key={key}>
-                      <div style={pane(sub === "data")}>
+                      {tab.table !== null && <div style={pane(sub === "data")}>
                         <TableView
                           connectionId={tab.connectionId}
                           environment={env}
                           database={tab.database ?? ""}
-                          table={tab.table ?? ""}
+                          table={tab.table}
                           kind={kind}
                         />
-                      </div>
+                      </div>}
                       <div style={pane(sub === "query")}>
                         <QueryPad
                           connectionId={tab.connectionId}
                           database={tab.database ?? ""}
                           environment={env}
                           kind={kind}
-                          initialQuery={`SELECT * FROM ${quoteIdent(kind, tab.database ?? "")}.${quoteIdent(kind, tab.table ?? "")} LIMIT 100;`}
+                          initialQuery={tab.table === null ? "" : `SELECT * FROM ${quoteIdent(kind, tab.database ?? "")}.${quoteIdent(kind, tab.table)} LIMIT 100;`}
                           onLog={(entry) => setQueryLog((prev) => [...prev, entry].slice(-QUERY_LOG_MAX))}
                         />
                       </div>

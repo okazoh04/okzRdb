@@ -453,7 +453,8 @@ pub async fn insert_row(
     values: &BTreeMap<String, Option<String>>,
 ) -> Result<u64, String> {
     if values.is_empty() {
-        return Err(crate::errcode::coded("valuesRequired", &[]));
+        let sql = format!("INSERT INTO {} DEFAULT VALUES", target_of(schema, table));
+        return Ok(sqlx::query(&sql).execute(pool).await.map_err(es)?.rows_affected());
     }
     let meta = meta_of(pool, schema, table).await?;
     reject_binary(values, &meta)?;

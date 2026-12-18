@@ -23,6 +23,7 @@ type Props = {
   onConnected: (id: string) => void;
   onDisconnected: (id: string) => void;
   onSelect: (s: Selection) => void;
+  onOpenQuery: (s: Selection) => void;
   /** 接続を複製する（名前に「のコピー」を付けて保存） */
   onDuplicate: (c: ConnectionConfig) => void;
   /** テーブルを削除した（開いているタブを閉じる） */
@@ -143,6 +144,7 @@ export default function Sidebar({
   onConnected,
   onDisconnected,
   onSelect,
+  onOpenQuery,
   onDuplicate,
   onTableDropped,
   onNotice,
@@ -194,6 +196,7 @@ export default function Sidebar({
     const keep = (id: string) => connectedIds.has(id);
     setDbs((d) => Object.fromEntries(Object.entries(d).filter(([id]) => keep(id))));
     setDbOpen((d) => Object.fromEntries(Object.entries(d).filter(([k]) => keep(connOf(k)))));
+    setChecked((x) => Object.fromEntries(Object.entries(x).filter(([k]) => keep(connOf(k)))));
     setTables((t) => Object.fromEntries(Object.entries(t).filter(([k]) => keep(connOf(k)))));
     setObjs((o) => Object.fromEntries(Object.entries(o).filter(([k]) => keep(connOf(k)))));
     setCounts((c) => Object.fromEntries(Object.entries(c).filter(([id]) => keep(id))));
@@ -250,19 +253,10 @@ export default function Sidebar({
       return;
     }
     setDbOpen((x) => ({ ...x, [key]: true }));
-    if (!objs[key]) {
-      api
-        .listObjects(connId, db)
-        .then((o) => setObjs((x) => ({ ...x, [key]: o })))
-        .catch((e) => setError(connId, errorText(e)));
-    }
-    if (tables[key]) return;
-    try {
-      const list = await api.listTables(connId, db);
-      setTables((t) => ({ ...t, [key]: list }));
-    } catch (e) {
-      setError(connId, errorText(e));
-    }
+    api.listObjects(connId, db)
+      .then((o) => setObjs((x) => ({ ...x, [key]: o })))
+      .catch((e) => setError(connId, errorText(e)));
+    await reloadTables(connId, db);
   }
 
   // テーブル以外のオブジェクトの定義を表示する（読み取り専用）
@@ -584,6 +578,16 @@ export default function Sidebar({
                             {countsText(counts[c.id]?.[db], dict, tpl)}
                           </span>
                         )}
+                        <button
+                          title={dict.query.subQuery}
+                          style={iconBtn}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onOpenQuery({ connectionId: c.id, database: db, table: null });
+                          }}
+                        >
+                          SQL
+                        </button>
                         <button
                           onClick={(e) => {
                             e.stopPropagation();

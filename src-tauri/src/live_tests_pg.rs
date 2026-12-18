@@ -182,6 +182,11 @@ async fn live_pg_execute() {
 #[tokio::test]
 async fn live_pg_table_page_and_rows() {
     let Some((pool, s)) = setup("rows").await else { return };
+    run(&pool, Some(&s), "CREATE TABLE defaults_only (id int GENERATED ALWAYS AS IDENTITY PRIMARY KEY, n int DEFAULT 42)").await;
+    assert_eq!(pg::insert_row(&pool, &s, "defaults_only", &map(&[])).await.unwrap(), 1);
+    let defaults = run(&pool, Some(&s), "SELECT id, n FROM defaults_only").await;
+    assert_eq!(defaults.rows[0], vec![json!(1), json!(42)]);
+
     run(&pool, Some(&s), "CREATE TABLE t (id int PRIMARY KEY, n int, flag boolean, at date, body text, bin bytea)").await;
     run(&pool, Some(&s), "INSERT INTO t (id, n) SELECT g, g * 10 FROM generate_series(1, 5) g").await;
 

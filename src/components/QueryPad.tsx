@@ -9,7 +9,8 @@ import type { DbKind, EnvironmentTier, QueryResult } from "../types";
 import { keyColumns } from "../types";
 import { collectChanges, initFields, keyRef } from "../lib/rowDraft";
 import type { CellValue, Field } from "../lib/rowDraft";
-import RowCellEditor, { RowEditActions } from "./RowCellEditor";
+import { usePendingAction } from "../lib/usePendingAction";
+import RowCellEditor, { focusRowEditor, RowEditActions } from "./RowCellEditor";
 import type { QueryLogEntry } from "./QueryLogPanel";
 
 type Props = {
@@ -37,7 +38,8 @@ export default function QueryPad({ connectionId, database, environment, kind, in
   const [query, setQuery] = useState(initialQuery);
   const [shown, setShown] = useState<Shown>(null);
   const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
+  const action = usePendingAction();
+  const loading = action.pending;
   // 結果の表で編集中の行と、保存したときの知らせ
   const [editing, setEditing] = useState<{ rowIndex: number; row: CellValue[]; fields: Field[] } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -48,7 +50,6 @@ export default function QueryPad({ connectionId, database, environment, kind, in
     const sql = query.trim();
     if (!sql) return;
 
-    setLoading(true);
     setError(null);
     setShown(null);
     setEditing(null);
@@ -70,8 +71,6 @@ export default function QueryPad({ connectionId, database, environment, kind, in
       const msg = errorText(e);
       setError(msg);
       onLog(logEntry(sql, Date.now() - started, false, msg));
-    } finally {
-      setLoading(false);
     }
   }
 
@@ -91,7 +90,7 @@ export default function QueryPad({ connectionId, database, environment, kind, in
   // ポリシーで判定してから実行する。禁止は実行しない、警告は確認を出す
   async function run() {
     const sql = query.trim();
-    if (!sql) return;
+    if (!sql || editing) return;
     const op = sqlOperation(sql, kind);
     if (op !== null) {
       const detail = tpl(t.query.confirm, { db: database ?? "", op: opLabel(op) });
@@ -121,7 +120,7 @@ export default function QueryPad({ connectionId, database, environment, kind, in
 
   // 編集中の行を保存し、同じ SELECT で読み直す（履歴には残さない）。失敗したら入力を残す
   async function saveEditing() {
-    if (!editing || !edit || shown?.kind !== "rows" || loading) return;
+    if (!editing || !edit || shown?.kind !== "rows") return;
     const values = collectChanges("update", edit.columns, keyCols, edit.binaryColumns, editing.fields, editing.row);
     if (Object.keys(values).length === 0) {
       setEditing(null);
@@ -130,7 +129,6 @@ export default function QueryPad({ connectionId, database, environment, kind, in
     const { database: db, table } = edit;
     const detail = tpl(t.table.updateConfirm, { db, table });
     if (!(await guard({ env: environment, op: "updateRow", detail }))) return;
-    setLoading(true);
     setError(null);
     try {
       await api.updateRow(connectionId, db, table, keyRef(edit.columns, keyCols, editing.row), values);
@@ -140,8 +138,6 @@ export default function QueryPad({ connectionId, database, environment, kind, in
       setShown({ kind: "rows", result, sql: shown.sql });
     } catch (e) {
       setError(errorText(e));
-    } finally {
-      setLoading(false);
     }
   }
 
@@ -170,7 +166,7 @@ export default function QueryPad({ connectionId, database, environment, kind, in
             if (assist.onKeyDown(e)) return;
             if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
               e.preventDefault();
-              void run();
+              void action.run(run);
             }
           }}
           placeholder={t.query.placeholder}
@@ -190,10 +186,11 @@ export default function QueryPad({ connectionId, database, environment, kind, in
         />
         {assist.dropdown}
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          <button className="primary" onClick={() => void run()} disabled={loading}>
+          <button className="primary" onClick={() => void action.run(run)} disabled={loading || editing !== null}>
             {loading ? "…" : t.common.run}
           </button>
           <button
+            disabled={loading || editing !== null}
             onClick={() => {
               setQuery("");
               setShown(null);
@@ -279,9 +276,9 @@ export default function QueryPad({ connectionId, database, environment, kind, in
                   </thead>
                   <tbody>
                     {shown.result.rows.map((row, i) => edit && editing?.rowIndex === i ? (
-                      <tr key={i} className="editing">
+                      <tr key={i} ref={focusRowEditor} className="editing">
                         <td className="act-col">
-                          <RowEditActions onSave={() => void saveEditing()} onCancel={() => setEditing(null)} />
+                          <RowEditActions pending={loading} onSave={() => void action.run(saveEditing)} onCancel={() => setEditing(null)} />
                         </td>
                         {edit.columns.map((c, j) => (
                           <td key={c}>
@@ -291,9 +288,9 @@ export default function QueryPad({ connectionId, database, environment, kind, in
                               original={editing.row[j]}
                               isKey={keyCols.includes(c)}
                               isBinary={edit.binaryColumns.includes(c)}
-                              autoFocus={j === edit.columns.findIndex((x) => !keyCols.includes(x))}
+                              pending={loading}
                               onChange={(patch) => setField(j, patch)}
-                              onSave={() => void saveEditing()}
+                              onSave={() => void action.run(saveEditing)}
                               onCancel={() => setEditing(null)}
                             />
                           </td>

@@ -433,9 +433,6 @@ pub async fn insert_row(
     table: &str,
     values: &BTreeMap<String, Option<String>>,
 ) -> Result<u64, String> {
-    if values.is_empty() {
-        return Err(crate::errcode::coded("valuesRequired", &[]));
-    }
     reject_binary(values, &meta_of(pool, database, table).await?.binary_columns())?;
     let cols = values.keys().map(|c| quote_ident(c)).collect::<Vec<_>>().join(", ");
     let marks = vec!["?"; values.len()].join(", ");

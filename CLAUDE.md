@@ -234,7 +234,7 @@ Linux デスクトップ（Tauri）の共通ルールに従う。`~/.claude/CLAU
 
 ### バージョニング
 
-`major.minor.patch`。不具合修正・内部整理は patch、小規模な機能追加は minor、大規模な改訂は major。`package.json`・`src-tauri/Cargo.toml`・`src-tauri/tauri.conf.json` の 3 か所を揃えて上げる。現在は `0.25.1`（行を追加すると、入力できる最初の列にフォーカスが入る）。
+`major.minor.patch`。不具合修正・内部整理は patch、小規模な機能追加は minor、大規模な改訂は major。`package.json`・`src-tauri/Cargo.toml`・`src-tauri/tauri.conf.json` の 3 か所を揃えて上げる。現在は `0.26.0`。空の DB・スキーマでもクエリを開けるよう、サイドバーの DB 行に SQL ボタンを置く。
 
 ### Git
 
@@ -270,7 +270,7 @@ Linux デスクトップ（Tauri）の共通ルールに従う。`~/.claude/CLAU
 - 4 段のレイアウトと掴みしろ（窓の外縁に重ねる。右端の縦スクロールは内側に寄せる）、サイドバー幅の変更（220〜600px、`okzrdb-sidebar-width` に保存）、配色
 
 **まだのこと（優先順）**
-1. 画面からの動作確認（`cargo tauri dev` で人が触って確かめる）。バックエンドの DB 処理と SSH トンネルは、MariaDB 11.8（v0.15.2、`live_tests.rs`）と PostgreSQL 17（v0.20.0、`live_tests_pg.rs`）に当てて確認した
+1. SSH の接続設定、入出力のファイル選択、権限管理の画面確認。v0.26.0 で両 DB の接続・SQL・行の追加更新削除・ページ送りをリリース版の画面から検証した。
 2. PostgreSQL の画面の言葉：ツリーの 2 段目はスキーマだが、サイドバーの見出しやダンプの文言は「データベース」のまま
 3. 多言語の実機での表示確認（特に RTL のアラビア語、長い訳語で崩れないか）
 4. オブジェクト（ビュー・ルーチンなど）の作成・変更（SQL エディタで行う方針）

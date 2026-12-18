@@ -198,6 +198,11 @@ async fn live_execute() {
 #[tokio::test]
 async fn live_table_page_and_rows() {
     let Some((pool, d)) = setup("rows").await else { return };
+    run(&pool, Some(&d), "CREATE TABLE defaults_only (id INT AUTO_INCREMENT PRIMARY KEY, n int DEFAULT 42)").await;
+    assert_eq!(db::insert_row(&pool, &d, "defaults_only", &map(&[])).await.unwrap(), 1);
+    let defaults = run(&pool, Some(&d), "SELECT id, n FROM defaults_only").await;
+    assert_eq!(defaults.rows[0], vec![json!(1), json!(42)]);
+
     run(
         &pool,
         Some(&d),
