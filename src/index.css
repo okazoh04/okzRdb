@@ -567,10 +567,20 @@ table.grid tr.editing textarea {
 }
 
 table.grid td.sheet-cell { position: relative; }
-table.grid td.sheet-cell.selected {
+table.grid td.sheet-cell.selected,
+table.grid tr.editing td:not(.act-col):focus-within {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
+/* データ表ではセルの外枠でフォーカスを示す。 */
+table.grid textarea {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  outline: none;
+  box-shadow: none;
+}
+
 .sheet-input { display: block; min-width: 12ch; width: 100%; resize: vertical; }
 .sheet-input.armed {
   position: absolute;

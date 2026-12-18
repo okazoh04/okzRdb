@@ -234,7 +234,7 @@ Linux デスクトップ（Tauri）の共通ルールに従う。`~/.claude/CLAU
 
 ### バージョニング
 
-`major.minor.patch`。不具合修正・内部整理は patch、小規模な機能追加は minor、大規模な改訂は major。`package.json`・`src-tauri/Cargo.toml`・`src-tauri/tauri.conf.json` の 3 か所を揃えて上げる。現在は `0.27.0`。空の DB・スキーマでもクエリを開けるよう、サイドバーの DB 行に SQL ボタンを置く。
+`major.minor.patch`。不具合修正・内部整理は patch、小規模な機能追加は minor、大規模な改訂は major。`package.json`・`src-tauri/Cargo.toml`・`src-tauri/tauri.conf.json` の 3 か所を揃えて上げる。現在は `0.27.1`。空の DB・スキーマでもクエリを開けるよう、サイドバーの DB 行に SQL ボタンを置く。
 
 ### Git
 
