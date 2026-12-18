@@ -13,43 +13,12 @@ export function isTruncated(v: CellValue | undefined): boolean {
   return /^<\d+ bytes>$/.test(v) || (v.endsWith("…") && [...v].length === 1001);
 }
 
-/** 行の元の値から、入力状態を作る（追加のときは row を null にする） */
-export function initFields(columns: string[], row: CellValue[] | null): Field[] {
-  return columns.map((_, i) => {
-    const v = row?.[i];
-    return { value: v === null || v === undefined ? "" : String(v), isNull: v === null, touched: false };
-  });
-}
-
-/**
- * 送る変更を作る。
- * 追加：触った列だけ（触らない列は DB の既定値に任せる）。
- * 更新：元の値から変えた列だけ。キーの列（行の特定に使う列）と、切り詰めた値の列は送らない。
- * バイナリ列はどちらでも送らない（表示の base64 を文字列のまま書くと壊れるため）。
- */
-export function collectChanges(
-  mode: "insert" | "update",
-  columns: string[],
-  keyColumns: string[],
-  binaryColumns: string[],
-  fields: Field[],
-  original: CellValue[] | null,
-): Record<string, string | null> {
-  const out: Record<string, string | null> = {};
-  columns.forEach((col, i) => {
-    const f = fields[i];
-    if (binaryColumns.includes(col)) return;
-    if (mode === "insert") {
-      if (!f.touched) return;
-      out[col] = f.isNull ? null : f.value;
-      return;
-    }
-    if (keyColumns.includes(col) || isTruncated(original ? original[i] : null)) return;
-    const before = original && original[i] !== null && original[i] !== undefined ? String(original[i]) : null;
-    const next = f.isNull ? null : f.value;
-    if (next !== before) out[col] = next;
-  });
-  return out;
+/** 新規行は未入力で開き、変更した非バイナリ列だけを送る。 */
+export function insertValues(columns: string[], binaryColumns: string[], fields: Field[]): Record<string, string | null> {
+  return Object.fromEntries(columns.flatMap((column, i) => {
+    const field = fields[i];
+    return field.touched && !binaryColumns.includes(column) ? [[column, field.isNull ? null : field.value]] : [];
+  }));
 }
 
 /** キーの列の値で行を指す */

@@ -7,10 +7,9 @@ import { sqlOperation } from "../lib/sqlOperation";
 import { useSqlAssist } from "../lib/useSqlAssist";
 import type { DbKind, EnvironmentTier, QueryResult } from "../types";
 import { keyColumns } from "../types";
-import { collectChanges, initFields, keyRef } from "../lib/rowDraft";
-import type { CellValue, Field } from "../lib/rowDraft";
+import { keyRef } from "../lib/rowDraft";
 import { usePendingAction } from "../lib/usePendingAction";
-import RowCellEditor, { focusRowEditor, RowEditActions } from "./RowCellEditor";
+import SheetRows from "./SheetRows";
 import type { QueryLogEntry } from "./QueryLogPanel";
 
 type Props = {
@@ -41,7 +40,7 @@ export default function QueryPad({ connectionId, database, environment, kind, in
   const action = usePendingAction();
   const loading = action.pending;
   // 結果の表で編集中の行と、保存したときの知らせ
-  const [editing, setEditing] = useState<{ rowIndex: number; row: CellValue[]; fields: Field[] } | null>(null);
+  const [editing, setEditing] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const guard = useGuard();
   const assist = useSqlAssist<HTMLTextAreaElement>({ source: { connectionId, database }, kind, setValue: setQuery });
@@ -52,7 +51,7 @@ export default function QueryPad({ connectionId, database, environment, kind, in
 
     setError(null);
     setShown(null);
-    setEditing(null);
+    setEditing(false);
     setNotice(null);
     const started = Date.now();
     try {
@@ -102,43 +101,33 @@ export default function QueryPad({ connectionId, database, environment, kind, in
   const edit = shown?.kind === "rows" ? shown.result.edit : null;
   const keyCols = edit ? keyColumns(edit.rowKey) : [];
 
-  function startEdit(rowIndex: number, row: CellValue[]) {
-    if (!edit) return;
-    // 禁止なら知らせて止める（警告の確認は保存のときに出す）
-    if (policyLevel(environment, "updateRow") === "block") {
-      void guard({ env: environment, op: "updateRow" });
-      return;
-    }
-    setError(null);
-    setNotice(null);
-    setEditing({ rowIndex, row, fields: initFields(edit.columns, row) });
+  function canEdit() {
+    if (policyLevel(environment, "updateRow") !== "block") return true;
+    void guard({ env: environment, op: "updateRow" });
+    return false;
   }
 
-  function setField(i: number, patch: Partial<Field>) {
-    setEditing((e) => e && { ...e, fields: e.fields.map((f, j) => (j === i ? { ...f, ...patch, touched: true } : f)) });
-  }
-
-  // 編集中の行を保存し、同じ SELECT で読み直す（履歴には残さない）。失敗したら入力を残す
-  async function saveEditing() {
-    if (!editing || !edit || shown?.kind !== "rows") return;
-    const values = collectChanges("update", edit.columns, keyCols, edit.binaryColumns, editing.fields, editing.row);
-    if (Object.keys(values).length === 0) {
-      setEditing(null);
-      return;
-    }
+  async function saveCell(i: number, column: string, value: string | null) {
+    if (!edit || shown?.kind !== "rows") return false;
     const { database: db, table } = edit;
     const detail = tpl(t.table.updateConfirm, { db, table });
-    if (!(await guard({ env: environment, op: "updateRow", detail }))) return;
+    if (!(await guard({ env: environment, op: "updateRow", detail }))) return false;
     setError(null);
     try {
-      await api.updateRow(connectionId, db, table, keyRef(edit.columns, keyCols, editing.row), values);
-      setEditing(null);
-      setNotice(t.table.updateDone);
+      await api.updateRow(connectionId, db, table, keyRef(edit.columns, keyCols, shown.result.rows[i]), { [column]: value });
+    } catch (e) {
+      setError(errorText(e));
+      return false;
+    }
+    setNotice(t.table.updateDone);
+    try {
       const result = await api.executeQuery(connectionId, database, shown.sql);
       setShown({ kind: "rows", result, sql: shown.sql });
     } catch (e) {
+      setShown({ kind: "message", ok: true, text: t.table.updateDone });
       setError(errorText(e));
     }
+    return true;
   }
 
   return (
@@ -186,16 +175,16 @@ export default function QueryPad({ connectionId, database, environment, kind, in
         />
         {assist.dropdown}
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          <button className="primary" onClick={() => void action.run(run)} disabled={loading || editing !== null}>
+          <button className="primary" onClick={() => void action.run(run)} disabled={loading || editing}>
             {loading ? "…" : t.common.run}
           </button>
           <button
-            disabled={loading || editing !== null}
+            disabled={loading || editing}
             onClick={() => {
               setQuery("");
               setShown(null);
               setError(null);
-              setEditing(null);
+              setEditing(false);
               setNotice(null);
             }}
           >
@@ -265,7 +254,6 @@ export default function QueryPad({ connectionId, database, environment, kind, in
                 <table className="grid">
                   <thead>
                     <tr>
-                      {edit && <th className="act-col" />}
                       {shown.result.columns.map((c, i) => (
                         <th key={i}>
                           {edit && keyCols.includes(edit.columns[i]) ? "🔑 " : ""}
@@ -275,54 +263,10 @@ export default function QueryPad({ connectionId, database, environment, kind, in
                     </tr>
                   </thead>
                   <tbody>
-                    {shown.result.rows.map((row, i) => edit && editing?.rowIndex === i ? (
-                      <tr key={i} ref={focusRowEditor} className="editing">
-                        <td className="act-col">
-                          <RowEditActions pending={loading} onSave={() => void action.run(saveEditing)} onCancel={() => setEditing(null)} />
-                        </td>
-                        {edit.columns.map((c, j) => (
-                          <td key={c}>
-                            <RowCellEditor
-                              field={editing.fields[j]}
-                              mode="update"
-                              original={editing.row[j]}
-                              isKey={keyCols.includes(c)}
-                              isBinary={edit.binaryColumns.includes(c)}
-                              pending={loading}
-                              onChange={(patch) => setField(j, patch)}
-                              onSave={() => void action.run(saveEditing)}
-                              onCancel={() => setEditing(null)}
-                            />
-                          </td>
-                        ))}
-                      </tr>
-                    ) : (
-                      <tr key={i}>
-                        {edit && (
-                          <td className="act-col">
-                            <button
-                              className="row-btn"
-                              title={t.table.editRowTitle}
-                              disabled={editing !== null || loading}
-                              onClick={() => startEdit(i, row)}
-                            >
-                              ✎
-                            </button>
-                          </td>
-                        )}
-                        {row.map((v, j) =>
-                          v === null ? (
-                            <td key={j} className="null">
-                              NULL
-                            </td>
-                          ) : (
-                            <td key={j} title={String(v)}>
-                              {String(v)}
-                            </td>
-                          ),
-                        )}
-                      </tr>
-                    ))}
+                    <SheetRows columns={edit?.columns ?? shown.result.columns} rows={shown.result.rows}
+                      keyColumns={keyCols} binaryColumns={edit?.binaryColumns ?? []}
+                      disabled={loading} onEditing={setEditing} canEdit={canEdit} onSave={edit ? saveCell : undefined}
+                    />
                   </tbody>
                 </table>
               </div>

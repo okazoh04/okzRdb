@@ -7,9 +7,10 @@ import { useI18n } from "../i18n";
 import type { OperationKey } from "../policy";
 import type { DbKind, EnvironmentTier, RowRef, TablePage } from "../types";
 import { keyColumns } from "../types";
-import { collectChanges, initFields, keyRef } from "../lib/rowDraft";
+import { insertValues, keyRef } from "../lib/rowDraft";
 import type { CellValue, Field } from "../lib/rowDraft";
 import { useSqlAssist } from "../lib/useSqlAssist";
+import SheetRows from "./SheetRows";
 import ConfirmDialog from "./ConfirmDialog";
 import { usePendingAction } from "../lib/usePendingAction";
 import RowCellEditor, { focusRowEditor, RowEditActions } from "./RowCellEditor";
@@ -26,12 +27,6 @@ type Props = {
   kind: DbKind;
 };
 
-// 表の中で編集中の行：追加（先頭の入力行）か、既存の行（その行を入力欄にする）
-type Editing =
-  | { kind: "insert"; fields: Field[] }
-  | { kind: "update"; rowIndex: number; row: CellValue[]; fields: Field[] }
-  | null;
-
 // テーブルの中身を 50 行ずつ表示し、表の中で行の追加・編集・削除を行う。
 // 書き込みは環境のポリシーで判定する：許可は即実行、警告は確認を出す、禁止は実行しない。
 // 親は接続・DB・テーブルごとに key を付けるため、テーブルを変えるとページは先頭に戻る
@@ -45,7 +40,8 @@ export default function TableView({ connectionId, environment, database, table, 
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
-  const [editing, setEditing] = useState<Editing>(null);
+  const [editing, setEditing] = useState<{ fields: Field[] } | null>(null);
+  const [cellEditing, setCellEditing] = useState(false);
   const assist = useSqlAssist<HTMLInputElement>({
     source: { columns: page?.columns ?? [] },
     kind,
@@ -138,13 +134,22 @@ export default function TableView({ connectionId, environment, database, table, 
   function startInsert() {
     if (!page || blocked("insertRow")) return;
     setNotice(null);
-    setEditing({ kind: "insert", fields: initFields(page.columns, null) });
+    setEditing({ fields: page.columns.map(() => ({ value: "", isNull: false, touched: false })) });
   }
 
-  function startUpdate(rowIndex: number, row: CellValue[]) {
-    if (!page || blocked("updateRow")) return;
-    setNotice(null);
-    setEditing({ kind: "update", rowIndex, row, fields: initFields(page.columns, row) });
+  async function saveCell(i: number, column: string, value: string | null) {
+    if (!page) return false;
+    const detail = tpl(t.table.updateConfirm, { db: database, table });
+    if (!(await guard({ env: environment, op: "updateRow", detail }))) return false;
+    try {
+      await api.updateRow(connectionId, database, table, rowRefOf(i, page.rows[i]), { [column]: value });
+      setNotice({ ok: true, text: t.table.updateDone });
+      setReloadKey((k) => k + 1);
+      return true;
+    } catch (e) {
+      setNotice({ ok: false, text: errorText(e) });
+      return false;
+    }
   }
 
   function setField(i: number, patch: Partial<Field>) {
@@ -156,22 +161,9 @@ export default function TableView({ connectionId, environment, database, table, 
   // 編集中の行を保存する（ポリシーで判定してから）
   function saveEditing() {
     if (!editing || !page) return;
-    const cols = page.columns;
-    if (editing.kind === "insert") {
-      const values = collectChanges("insert", cols, keyCols, page.binaryColumns, editing.fields, null);
-      void guarded("insertRow", tpl(t.table.insertConfirm, { db: database, table }), () =>
-        write(t.table.insertDone, () => api.insertRow(connectionId, database, table, values)),
-      );
-      return;
-    }
-    const values = collectChanges("update", cols, keyCols, page.binaryColumns, editing.fields, editing.row);
-    if (Object.keys(values).length === 0) {
-      setEditing(null);
-      return;
-    }
-    const ref = rowRefOf(editing.rowIndex, editing.row);
-    void guarded("updateRow", tpl(t.table.updateConfirm, { db: database, table }), () =>
-      write(t.table.updateDone, () => api.updateRow(connectionId, database, table, ref, values)),
+    const values = insertValues(page.columns, page.binaryColumns, editing.fields);
+    void guarded("insertRow", tpl(t.table.insertConfirm, { db: database, table }), () =>
+      write(t.table.insertDone, () => api.insertRow(connectionId, database, table, values)),
     );
   }
 
@@ -237,16 +229,13 @@ export default function TableView({ connectionId, environment, database, table, 
   }
 
   const viewBusy = loading || action.pending || busyText !== null;
-  const navigationLocked = viewBusy || editing !== null;
+  const navigationLocked = viewBusy || editing !== null || cellEditing;
 
   function cellEditor(i: number, col: string) {
     if (!editing || !page) return null;
     return (
       <RowCellEditor
         field={editing.fields[i]}
-        mode={editing.kind}
-        original={editing.kind === "update" ? editing.row[i] : null}
-        isKey={keyCols.includes(col)}
         isBinary={page.binaryColumns.includes(col)}
         pending={action.pending}
         onChange={(patch) => setField(i, patch)}
@@ -349,7 +338,7 @@ export default function TableView({ connectionId, environment, database, table, 
               </tr>
             </thead>
             <tbody>
-              {editing?.kind === "insert" && (
+              {editing && (
                 <tr ref={focusRowEditor} className="editing">
                   <td className="act-col">{editActions}</td>
                   {page.columns.map((c, i) => (
@@ -357,58 +346,21 @@ export default function TableView({ connectionId, environment, database, table, 
                   ))}
                 </tr>
               )}
-              {page.rows.length === 0 && editing?.kind !== "insert" && (
+              {page.rows.length === 0 && !editing && (
                 <tr>
                   <td className="grid-empty" colSpan={page.columns.length + 1}>
                     {filter ? t.query.noRows : t.table.noRows}
                   </td>
                 </tr>
               )}
-              {page.rows.map((row, i) => {
-                if (editing?.kind === "update" && editing.rowIndex === i) {
-                  return (
-                    <tr key={i} ref={focusRowEditor} className="editing">
-                      <td className="act-col">{editActions}</td>
-                      {page.columns.map((c, j) => (
-                        <td key={c}>{cellEditor(j, c)}</td>
-                      ))}
-                    </tr>
-                  );
-                }
-                return (
-                  <tr key={i}>
-                    <td className="act-col">
-                      <button
-                        className="row-btn"
-                        title={t.table.editRowTitle}
-                        disabled={navigationLocked}
-                        onClick={() => startUpdate(i, row)}
-                      >
-                        ✎
-                      </button>
-                      <button
-                        className="row-btn danger"
-                        title={t.table.deleteRowTitle}
-                        disabled={navigationLocked}
-                        onClick={() => askDelete(i, row)}
-                      >
-                        🗑
-                      </button>
-                    </td>
-                    {row.map((v, j) =>
-                      v === null ? (
-                        <td key={j} className="null">
-                          NULL
-                        </td>
-                      ) : (
-                        <td key={j} title={String(v)}>
-                          {String(v)}
-                        </td>
-                      ),
-                    )}
-                  </tr>
-                );
-              })}
+              <SheetRows columns={page.columns} rows={page.rows} keyColumns={keyCols} binaryColumns={page.binaryColumns}
+                disabled={viewBusy || editing !== null} onEditing={setCellEditing}
+                canEdit={() => !blocked("updateRow")} onSave={saveCell}
+                actions={(i) => (
+                  <button className="row-btn danger" title={t.table.deleteRowTitle} disabled={navigationLocked}
+                    onClick={() => askDelete(i, page.rows[i])}>🗑</button>
+                )}
+              />
             </tbody>
           </table>
         </div>

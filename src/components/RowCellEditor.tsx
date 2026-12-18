@@ -1,13 +1,8 @@
 import { useI18n } from "../i18n";
-import { isTruncated } from "../lib/rowDraft";
-import type { CellValue, Field } from "../lib/rowDraft";
+import type { Field } from "../lib/rowDraft";
 
 type Props = {
   field: Field;
-  mode: "insert" | "update";
-  /** 元の値（追加のときは null） */
-  original: CellValue;
-  isKey: boolean;
   isBinary: boolean;
   pending: boolean;
   onChange: (patch: Partial<Field>) => void;
@@ -15,22 +10,17 @@ type Props = {
   onCancel: () => void;
 };
 
-// 表の中の入力欄（1 セル分）。テーブル表示とクエリの結果で共通に使う。
-// キーの列と切り詰めた値は、既存の行では編集できない。
-// バイナリ列は追加でも編集でも触れない（表示の base64 を文字列のまま書くと壊れるため。SQL で編集する）
-export default function RowCellEditor({ field, mode, original, isKey, isBinary, pending, onChange, onSave, onCancel }: Props) {
+// 新規行の入力欄。未入力の列は DB の既定値に任せる。
+export default function RowCellEditor({ field, isBinary, pending, onChange, onSave, onCancel }: Props) {
   const { t } = useI18n();
-  const isUpdate = mode === "update";
-  const locked = isBinary || (isUpdate && (isKey || isTruncated(original)));
-  const lockedTitle = isBinary ? t.table.lockedBinary : isTruncated(original) ? t.table.lockedLong : t.table.lockedKey;
   return (
     <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
       <textarea
         rows={Math.min(5, field.value.split("\n").length)}
         value={field.isNull ? "" : field.value}
-        disabled={pending || locked}
-        placeholder={field.isNull ? t.table.nullLabel : isUpdate || isBinary ? "" : t.table.defaultHint}
-        title={locked ? lockedTitle : undefined}
+        disabled={pending || isBinary}
+        placeholder={field.isNull ? t.table.nullLabel : isBinary ? "" : t.table.defaultHint}
+        title={isBinary ? t.table.lockedBinary : undefined}
         onChange={(e) => onChange({ value: e.target.value, isNull: false })}
         onKeyDown={(e) => {
           // 日本語入力の確定の Enter・取り消しの Esc では動かさない
@@ -47,7 +37,7 @@ export default function RowCellEditor({ field, mode, original, isKey, isBinary, 
         <input
           type="checkbox"
           checked={field.isNull}
-          disabled={pending || locked}
+          disabled={pending || isBinary}
           onChange={(e) => onChange({ isNull: e.target.checked })}
           style={{ width: 12, height: 12 }}
         />
